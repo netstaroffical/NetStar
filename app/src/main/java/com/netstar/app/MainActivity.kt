@@ -9,24 +9,22 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,7 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,14 +53,27 @@ import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
 
+// App Color Themes
+enum class AppTheme(val label: String, val accent: Color, val bg: Color, val card: Color) {
+    PINK_NEON("Neon Pink", Color(0xFFFF2E7A), Color(0xFF0A060A), Color(0xFF1A101A)),
+    OCEAN_BLUE("Ocean Blue", Color(0xFF38BDF8), Color(0xFF0B0F19), Color(0xFF1E293B)),
+    EMERALD("Emerald", Color(0xFF10B981), Color(0xFF07110E), Color(0xFF112620)),
+    PURPLE("Royal Purple", Color(0xFFA855F7), Color(0xFF0D0814), Color(0xFF1F142E))
+}
+
 data class MediaContent(
     val title: String,
-    val category: String, // "Movies", "Series", "Live TV", "Downloads"
+    val category: String, // "Live TV", "Movies", "Downloads"
+    val language: String, // "Tamil", "Malayalam", "Hindi", "English"
     val info: String,
     val streamUrl: String
 )
 
-// Cloudflare DNS-over-HTTPS (DoH) client
+data class ExtensionSource(
+    val name: String,
+    val url: String
+)
+
 fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
     val baseClient = OkHttpClient.Builder().build()
     if (!useDoh) return baseClient
@@ -74,12 +87,9 @@ fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
         )
         .build()
 
-    return baseClient.newBuilder()
-        .dns(doh)
-        .build()
+    return baseClient.newBuilder().dns(doh).build()
 }
 
-// Parse .m3u / .m3u8 IPTV Playlist into Live TV channels
 suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaContent> {
     return withContext(Dispatchers.IO) {
         try {
@@ -103,10 +113,17 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
                     val groupMatch = Regex("""group-title="([^"]*)"""").find(line)
                     currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "Live TV" } ?: "Live TV"
                 } else if (line.startsWith("http://") || line.startsWith("https://")) {
+                    val lang = when {
+                        currentTitle.contains("tamil", true) || currentGroup.contains("tamil", true) -> "Tamil"
+                        currentTitle.contains("malayalam", true) || currentGroup.contains("malayalam", true) -> "Malayalam"
+                        currentTitle.contains("hindi", true) || currentGroup.contains("hindi", true) -> "Hindi"
+                        else -> "English"
+                    }
                     channels.add(
                         MediaContent(
                             title = currentTitle,
                             category = "Live TV",
+                            language = lang,
                             info = "LIVE • $currentGroup",
                             streamUrl = line
                         )
@@ -126,22 +143,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF0B0F19)) {
-                    NetStarApp()
-                }
-            }
+            NetStarApp()
         }
     }
 }
 
 fun downloadVideo(context: Context, media: MediaContent) {
     if (!media.streamUrl.endsWith(".mp4", ignoreCase = true)) {
-        Toast.makeText(
-            context,
-            "Direct .mp4 links mattum ippo download panna mudiyum.",
-            Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(context, "Direct .mp4 links mattum download panna mudiyum.", Toast.LENGTH_SHORT).show()
         return
     }
     try {
@@ -172,6 +181,7 @@ fun getDownloadedVideos(context: Context): List<MediaContent> {
             MediaContent(
                 title = file.nameWithoutExtension.replace("_", " "),
                 category = "Downloads",
+                language = "All",
                 info = "Offline • ${sizeMb} MB",
                 streamUrl = Uri.fromFile(file).toString()
             )
@@ -183,17 +193,39 @@ fun NetStarApp() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("netstar_prefs", Context.MODE_PRIVATE) }
 
+    // Theme & Language (Saved in SharedPreferences)
+    var currentThemeName by remember { mutableStateOf(prefs.getString("theme", AppTheme.PINK_NEON.name) ?: AppTheme.PINK_NEON.name) }
+    val currentTheme = AppTheme.values().find { it.name == currentThemeName } ?: AppTheme.PINK_NEON
+    var selectedLanguage by remember { mutableStateOf(prefs.getString("language", "All") ?: "All") }
+
+    // Extensions (Default CNC Verse + Bridge)
+    val defaultExtensions = remember {
+        listOf(
+            ExtensionSource("CNC Verse", "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"),
+            ExtensionSource("CNC Bridge", "https://cncverse.dpdns.org")
+        )
+    }
+    var customExtensions by remember {
+        val saved = prefs.getStringSet("extensions", emptySet()) ?: emptySet()
+        mutableStateOf(
+            saved.mapNotNull {
+                val parts = it.split("||")
+                if (parts.size == 2) ExtensionSource(parts[0], parts[1]) else null
+            }
+        )
+    }
+    val allExtensions = defaultExtensions + customExtensions
+    var activeExtensionName by remember { mutableStateOf(prefs.getString("active_ext", "CNC Verse") ?: "CNC Verse") }
+
     var selectedMedia by remember { mutableStateOf<MediaContent?>(null) }
     var useDoh by remember { mutableStateOf(false) } // Default OFF for Indian servers
     var showSettings by remember { mutableStateOf(false) }
-    var savedPlaylistUrl by remember {
-        mutableStateOf(prefs.getString("m3u_url", "") ?: "")
-    }
+    var showExtPicker by remember { mutableStateOf(false) }
+    var savedPlaylistUrl by remember { mutableStateOf(prefs.getString("m3u_url", "") ?: "") }
     var customLiveChannels by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
     var isLoadingPlaylist by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Auto-load saved playlist on app start
     LaunchedEffect(savedPlaylistUrl) {
         if (savedPlaylistUrl.isNotBlank()) {
             isLoadingPlaylist = true
@@ -202,118 +234,248 @@ fun NetStarApp() {
         }
     }
 
-    if (selectedMedia != null) {
-        BackHandler { selectedMedia = null }
-        NetStarPlayerScreen(
-            media = selectedMedia!!,
-            onBack = { selectedMedia = null }
-        )
-    } else {
-        NetStarHomeScreen(
-            useDoh = useDoh,
-            onToggleDoh = { useDoh = !useDoh },
-            onOpenSettings = { showSettings = true },
-            customLiveChannels = customLiveChannels,
-            isLoadingPlaylist = isLoadingPlaylist,
-            onPlay = { selectedMedia = it }
-        )
-    }
+    MaterialTheme(colorScheme = darkColorScheme(primary = currentTheme.accent, background = currentTheme.bg, surface = currentTheme.card)) {
+        Surface(modifier = Modifier.fillMaxSize(), color = currentTheme.bg) {
+            if (selectedMedia != null) {
+                BackHandler { selectedMedia = null }
+                NetStarPlayerScreen(
+                    media = selectedMedia!!,
+                    theme = currentTheme,
+                    onBack = { selectedMedia = null }
+                )
+            } else {
+                NetStarHomeScreen(
+                    theme = currentTheme,
+                    selectedLanguage = selectedLanguage,
+                    activeExtensionName = activeExtensionName,
+                    useDoh = useDoh,
+                    onToggleDoh = { useDoh = !useDoh },
+                    onOpenExtPicker = { showExtPicker = true },
+                    onOpenSettings = { showSettings = true },
+                    customLiveChannels = customLiveChannels,
+                    isLoadingPlaylist = isLoadingPlaylist,
+                    onPlay = { selectedMedia = it }
+                )
+            }
 
-    // Settings Dialog: Live TV Playlist (.m3u / .m3u8) Manager
-    if (showSettings) {
-        var inputUrl by remember { mutableStateOf(savedPlaylistUrl) }
-        AlertDialog(
-            onDismissRequest = { showSettings = false },
-            containerColor = Color(0xFF1E293B),
-            title = {
-                Text("Live TV Settings", color = Color.White, fontWeight = FontWeight.Bold)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Unga .m3u / .m3u8 IPTV provider link (e.g. JioTV+ / CNC Verse playlist URL) inga paste pannunga:",
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 13.sp
-                    )
-                    OutlinedTextField(
-                        value = inputUrl,
-                        onValueChange = { inputUrl = it },
-                        placeholder = { Text("https://example.com/playlist.m3u", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFF38BDF8),
-                            unfocusedBorderColor = Color(0xFF475569)
-                        )
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                val trimmed = inputUrl.trim()
-                                if (trimmed.isNotBlank()) {
-                                    prefs.edit().putString("m3u_url", trimmed).apply()
-                                    savedPlaylistUrl = trimmed
-                                    showSettings = false
-                                    Toast.makeText(context, "Playlist loading...", Toast.LENGTH_SHORT).show()
-                                    scope.launch {
-                                        isLoadingPlaylist = true
-                                        val loaded = fetchM3uChannels(trimmed, useDoh)
-                                        customLiveChannels = loaded
-                                        isLoadingPlaylist = false
-                                        Toast.makeText(
-                                            context,
-                                            if (loaded.isNotEmpty()) "${loaded.size} channels loaded!" else "Channels load aagala. Link check pannunga.",
-                                            Toast.LENGTH_LONG
-                                        ).show()
+            // Quick Extension Switcher Dialog (next to DoH)
+            if (showExtPicker) {
+                AlertDialog(
+                    onDismissRequest = { showExtPicker = false },
+                    containerColor = currentTheme.card,
+                    title = { Text("Select Extension", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            allExtensions.forEach { ext ->
+                                val isSelected = ext.name == activeExtensionName
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) currentTheme.accent.copy(alpha = 0.2f) else Color.Transparent)
+                                        .clickable {
+                                            activeExtensionName = ext.name
+                                            prefs.edit().putString("active_ext", ext.name).apply()
+                                            showExtPicker = false
+                                            Toast.makeText(context, "Active: ${ext.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(ext.name, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        Text(ext.url, color = Color.Gray, fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    if (isSelected) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = currentTheme.accent)
                                     }
                                 }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add & Load")
-                        }
-
-                        if (savedPlaylistUrl.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    prefs.edit().remove("m3u_url").apply()
-                                    savedPlaylistUrl = ""
-                                    inputUrl = ""
-                                    customLiveChannels = emptyList()
-                                    Toast.makeText(context, "Playlist cleared", Toast.LENGTH_SHORT).show()
-                                }
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = null, tint = Color.Red, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Clear", color = Color.Red)
                             }
                         }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showExtPicker = false }) {
+                            Text("Close", color = currentTheme.accent)
+                        }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showSettings = false }) {
-                    Text("Close", color = Color(0xFF38BDF8))
-                }
+                )
             }
-        )
+
+            // Full Settings Dialog (Themes, Languages, Live TV M3U, Extensions & Bridge)
+            if (showSettings) {
+                var inputM3u by remember { mutableStateOf(savedPlaylistUrl) }
+                var newExtName by remember { mutableStateOf("") }
+                var newExtUrl by remember { mutableStateOf("") }
+
+                AlertDialog(
+                    onDismissRequest = { showSettings = false },
+                    containerColor = currentTheme.card,
+                    title = { Text("Settings", color = Color.White, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            // 1. Themes
+                            Text("Color Theme", color = currentTheme.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                AppTheme.values().forEach { t ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(t.accent)
+                                            .border(
+                                                width = if (t == currentTheme) 3.dp else 1.dp,
+                                                color = Color.White,
+                                                shape = CircleShape
+                                            )
+                                            .clickable {
+                                                currentThemeName = t.name
+                                                prefs.edit().putString("theme", t.name).apply()
+                                            }
+                                    )
+                                }
+                            }
+
+                            // 2. Languages
+                            Text("Language Filter", color = currentTheme.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("All", "Tamil", "Malayalam", "Hindi", "English").forEach { lang ->
+                                    FilterChip(
+                                        selected = selectedLanguage == lang,
+                                        onClick = {
+                                            selectedLanguage = lang
+                                            prefs.edit().putString("language", lang).apply()
+                                        },
+                                        label = { Text(lang, fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+
+                            Divider(color = Color.White.copy(alpha = 0.1f))
+
+                            // 3. Extensions & Bridge (CloudStream / Stremio style)
+                            Text("Extensions & Bridge", color = currentTheme.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Default: CNC Verse & CNC Bridge pre-loaded", color = Color.Gray, fontSize = 11.sp)
+                            OutlinedTextField(
+                                value = newExtName,
+                                onValueChange = { newExtName = it },
+                                placeholder = { Text("Extension Name (e.g. My Addon)", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = newExtUrl,
+                                onValueChange = { newExtUrl = it },
+                                placeholder = { Text("Repo / Bridge URL", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Button(
+                                onClick = {
+                                    if (newExtName.isNotBlank() && newExtUrl.isNotBlank()) {
+                                        val updated = customExtensions + ExtensionSource(newExtName.trim(), newExtUrl.trim())
+                                        customExtensions = updated
+                                        prefs.edit().putStringSet(
+                                            "extensions",
+                                            updated.map { "${it.name}||${it.url}" }.toSet()
+                                        ).apply()
+                                        newExtName = ""
+                                        newExtUrl = ""
+                                        Toast.makeText(context, "Extension added!", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Extension")
+                            }
+
+                            Divider(color = Color.White.copy(alpha = 0.1f))
+
+                            // 4. Live TV M3U Playlist
+                            Text("Live TV Playlist (.m3u)", color = currentTheme.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            OutlinedTextField(
+                                value = inputM3u,
+                                onValueChange = { inputM3u = it },
+                                placeholder = { Text("https://example.com/playlist.m3u", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val trimmed = inputM3u.trim()
+                                        if (trimmed.isNotBlank()) {
+                                            prefs.edit().putString("m3u_url", trimmed).apply()
+                                            savedPlaylistUrl = trimmed
+                                            showSettings = false
+                                            scope.launch {
+                                                isLoadingPlaylist = true
+                                                val loaded = fetchM3uChannels(trimmed, useDoh)
+                                                customLiveChannels = loaded
+                                                isLoadingPlaylist = false
+                                                Toast.makeText(
+                                                    context,
+                                                    if (loaded.isNotEmpty()) "${loaded.size} channels loaded!" else "Load aagala. Link check pannunga.",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
+                                ) {
+                                    Text("Load M3U")
+                                }
+                                if (savedPlaylistUrl.isNotBlank()) {
+                                    OutlinedButton(onClick = {
+                                        prefs.edit().remove("m3u_url").apply()
+                                        savedPlaylistUrl = ""
+                                        inputM3u = ""
+                                        customLiveChannels = emptyList()
+                                    }) {
+                                        Text("Clear", color = Color.Red)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showSettings = false }) {
+                            Text("Done", color = currentTheme.accent)
+                        }
+                    }
+                )
+            }
+        }
     }
 }
 
 @Composable
 fun NetStarHomeScreen(
+    theme: AppTheme,
+    selectedLanguage: String,
+    activeExtensionName: String,
     useDoh: Boolean,
     onToggleDoh: () -> Unit,
+    onOpenExtPicker: () -> Unit,
     onOpenSettings: () -> Unit,
     customLiveChannels: List<MediaContent>,
     isLoadingPlaylist: Boolean,
     onPlay: (MediaContent) -> Unit
 ) {
     val context = LocalContext.current
-    val tabs = listOf("Movies", "Series", "Live TV", "Downloads")
-    var selectedTab by remember { mutableStateOf("Movies") }
+    val tabs = listOf("Live TV", "Movies", "Downloads")
+    var selectedTab by remember { mutableStateOf("Live TV") }
     var searchQuery by remember { mutableStateOf("") }
     var downloadedList by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
 
@@ -325,81 +487,84 @@ fun NetStarHomeScreen(
 
     val defaultCatalog = remember {
         listOf(
-            MediaContent("Big Buck Bunny", "Movies", "Animation • HD (HLS)", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
-            MediaContent("Big Buck Bunny (MP4)", "Movies", "Animation • MP4", "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4"),
-            MediaContent("Sintel Trailer (MP4)", "Movies", "Fantasy • MP4", "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4"),
-            MediaContent("Elephants Dream (MP4)", "Series", "S1 • EP1 (MP4)", "https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4"),
-            MediaContent("Sample Live Stream 1", "Live TV", "LIVE • HLS", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")
+            MediaContent("Sample Live Stream", "Live TV", "English", "LIVE • HLS", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
+            MediaContent("Big Buck Bunny (MP4)", "Movies", "English", "Animation • MP4", "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4"),
+            MediaContent("Sintel Trailer (MP4)", "Movies", "English", "Fantasy • MP4", "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4"),
+            MediaContent("Elephants Dream (MP4)", "Movies", "English", "Sci-Fi • MP4", "https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4")
         )
     }
 
     val fullCatalog = defaultCatalog + customLiveChannels
     val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else fullCatalog
-    val filteredList = baseList.filter {
-        (searchQuery.isNotBlank() && it.title.contains(searchQuery, ignoreCase = true)) ||
-                (searchQuery.isBlank() && it.category == selectedTab)
+    val filteredList = baseList.filter { item ->
+        val matchesTab = if (searchQuery.isNotBlank()) true else item.category == selectedTab
+        val matchesSearch = searchQuery.isBlank() || item.title.contains(searchQuery, ignoreCase = true)
+        val matchesLang = selectedTab == "Downloads" || selectedLanguage == "All" || item.language == selectedLanguage
+        matchesTab && matchesSearch && matchesLang
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        // Header + DoH Toggle + Settings Button
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+        // Top Header: Logo + DoH + Extension Switcher + Settings
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "NET STAR",
-                color = Color(0xFF38BDF8),
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold
+            // Custom Logo instead of text
+            Image(
+                painter = painterResource(id = R.drawable.netstar_logo),
+                contentDescription = "Net Star Logo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, theme.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
             )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // DoH ON/OFF Button
+                // DoH Toggle
                 Button(
                     onClick = {
                         onToggleDoh()
-                        val msg = if (!useDoh) "DoH ON (Cloudflare 1.1.1.1)" else "DoH OFF"
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (!useDoh) "DoH ON" else "DoH OFF", Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (useDoh) Color(0xFF059669) else Color(0xFF334155)
+                        containerColor = if (useDoh) Color(0xFF059669) else theme.card
                     ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(10.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(34.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "DoH",
-                        tint = Color.White,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (useDoh) "DoH ON" else "DoH OFF",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Icon(Icons.Default.Shield, contentDescription = "DoH", tint = Color.White, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(if (useDoh) "ON" else "OFF", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // Settings Button (Live TV Playlist)
+                // Extension Switcher (next to DoH)
+                Button(
+                    onClick = onOpenExtPicker,
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.card),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(34.dp).border(1.dp, theme.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                ) {
+                    Icon(Icons.Default.Extension, contentDescription = "Ext", tint = theme.accent, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(activeExtensionName.take(9), color = Color.White, fontSize = 11.sp, maxLines = 1)
+                }
+
+                // Settings Button
                 IconButton(
                     onClick = onOpenSettings,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1E293B))
+                        .background(theme.card)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.accent, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -410,20 +575,20 @@ fun NetStarHomeScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search movies, series, live TV...", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+            placeholder = { Text("Search Live TV, Movies...", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = theme.accent) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Color(0xFF38BDF8),
-                unfocusedBorderColor = Color(0xFF334155)
+                focusedBorderColor = theme.accent,
+                unfocusedBorderColor = Color.White.copy(alpha = 0.15f)
             )
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        // Category Tabs
+        // Home Tabs: Live TV, Movies, Downloads
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tabs.forEach { tab ->
                 var isFocused by remember { mutableStateOf(false) }
@@ -440,10 +605,10 @@ fun NetStarHomeScreen(
                             color = if (isFocused) Color.White else Color.Transparent,
                             shape = RoundedCornerShape(10.dp)
                         ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isSelected) Color(0xFF0284C7) else Color(0xFF1E293B)
+                        containerColor = if (isSelected) theme.accent else theme.card
                     )
                 ) {
                     Text(text = tab, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -455,11 +620,7 @@ fun NetStarHomeScreen(
 
         if (selectedTab == "Live TV" && isLoadingPlaylist) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = Color(0xFF38BDF8))
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text("Loading Live TV playlist...", color = Color.Gray)
-                }
+                CircularProgressIndicator(color = theme.accent)
             }
         } else if (filteredList.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -470,13 +631,14 @@ fun NetStarHomeScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 160.dp),
+                columns = GridCells.Adaptive(minSize = 155.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filteredList) { item ->
                     MediaCard(
                         item = item,
+                        theme = theme,
                         onClick = { onPlay(item) },
                         onDownload = { downloadVideo(context, item) }
                     )
@@ -487,56 +649,51 @@ fun NetStarHomeScreen(
 }
 
 @Composable
-fun MediaCard(item: MediaContent, onClick: () -> Unit, onDownload: () -> Unit) {
+fun MediaCard(item: MediaContent, theme: AppTheme, onClick: () -> Unit, onDownload: () -> Unit) {
     var isFocused by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF1E293B))
+            .background(theme.card)
             .border(
-                width = if (isFocused) 3.dp else 1.dp,
-                color = if (isFocused) Color(0xFF38BDF8) else Color(0xFF334155),
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) theme.accent else Color.White.copy(alpha = 0.08f),
                 shape = RoundedCornerShape(12.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
-            .padding(12.dp)
+            .padding(10.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(80.dp)
+                .height(78.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF0F172A)),
+                .background(theme.bg),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.PlayArrow,
                 contentDescription = "Play",
-                tint = Color(0xFF38BDF8),
+                tint = theme.accent,
                 modifier = Modifier.size(36.dp)
             )
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-                Text(text = item.info, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+                Text(text = item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                Text(text = "${item.info} • ${item.language}", color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1)
             }
-            if (item.category != "Live TV" && item.category != "Downloads") {
-                IconButton(onClick = onDownload, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = Icons.Default.Download,
-                        contentDescription = "Download",
-                        tint = Color(0xFF38BDF8),
-                        modifier = Modifier.size(20.dp)
-                    )
+            if (item.category == "Movies") {
+                IconButton(onClick = onDownload, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Download, contentDescription = "Download", tint = theme.accent, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -544,7 +701,7 @@ fun MediaCard(item: MediaContent, onClick: () -> Unit, onDownload: () -> Unit) {
 }
 
 @Composable
-fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
+fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
     val context = LocalContext.current
     var showAudioDialog by remember { mutableStateOf(false) }
     var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
@@ -569,19 +726,10 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         if (errorMessage != null) {
-            Text(
-                text = "Error: $errorMessage",
-                color = Color.Red,
-                modifier = Modifier.align(Alignment.Center).padding(16.dp)
-            )
+            Text(text = "Error: $errorMessage", color = Color.Red, modifier = Modifier.align(Alignment.Center).padding(16.dp))
         } else if (exoPlayer != null) {
             AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-                    }
-                },
+                factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = true } },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -589,7 +737,7 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(Color.Black.copy(alpha = 0.6f))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -598,14 +746,8 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
-                Text(
-                    text = media.title,
-                    color = Color.White,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(text = media.title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             }
-
             Button(
                 onClick = {
                     val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
@@ -622,7 +764,7 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
                     audioTracks = list
                     showAudioDialog = true
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B))
+                colors = ButtonDefaults.buttonColors(containerColor = theme.card)
             ) {
                 Text(text = "Audio", color = Color.White)
             }
@@ -631,11 +773,12 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
         if (showAudioDialog) {
             AlertDialog(
                 onDismissRequest = { showAudioDialog = false },
-                title = { Text("Select Audio Track") },
+                containerColor = theme.card,
+                title = { Text("Select Audio Track", color = Color.White) },
                 text = {
                     Column {
                         if (audioTracks.isEmpty()) {
-                            Text("Indha video-la oru audio track mattum dhaan irukku.")
+                            Text("Indha video-la oru audio track mattum dhaan irukku.", color = Color.Gray)
                         } else {
                             audioTracks.forEach { (label, override) ->
                                 TextButton(
@@ -650,7 +793,7 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(label, color = Color(0xFF38BDF8))
+                                    Text(label, color = theme.accent)
                                 }
                             }
                         }
@@ -658,7 +801,7 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
                 },
                 confirmButton = {
                     TextButton(onClick = { showAudioDialog = false }) {
-                        Text("Close")
+                        Text("Close", color = theme.accent)
                     }
                 }
             )
