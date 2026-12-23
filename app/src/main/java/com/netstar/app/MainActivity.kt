@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,7 +41,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import java.io.File
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.dnsoverhttps.DnsOverHttps
+import java.net.InetAddress
 
 data class MediaContent(
     val title: String,
@@ -48,6 +52,25 @@ data class MediaContent(
     val info: String,
     val streamUrl: String
 )
+
+// Cloudflare DNS-over-HTTPS (DoH) client for future scraping / API calls
+fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
+    val baseClient = OkHttpClient.Builder().build()
+    if (!useDoh) return baseClient
+
+    val doh = DnsOverHttps.Builder()
+        .client(baseClient)
+        .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+        .bootstrapDnsHosts(
+            InetAddress.getByName("1.1.1.1"),
+            InetAddress.getByName("1.0.0.1")
+        )
+        .build()
+
+    return baseClient.newBuilder()
+        .dns(doh)
+        .build()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,6 +99,8 @@ fun downloadVideo(context: Context, media: MediaContent) {
         val request = DownloadManager.Request(Uri.parse(media.streamUrl))
             .setTitle(media.title)
             .setDescription("Downloading in Net Star...")
+            .setAllowedOverMetered(true)
+            .setAllowedOverRoaming(true)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_MOVIES, safeName)
 
@@ -106,6 +131,7 @@ fun getDownloadedVideos(context: Context): List<MediaContent> {
 @Composable
 fun NetStarApp() {
     var selectedMedia by remember { mutableStateOf<MediaContent?>(null) }
+    var useDoh by remember { mutableStateOf(true) }
 
     if (selectedMedia != null) {
         BackHandler { selectedMedia = null }
@@ -114,12 +140,20 @@ fun NetStarApp() {
             onBack = { selectedMedia = null }
         )
     } else {
-        NetStarHomeScreen(onPlay = { selectedMedia = it })
+        NetStarHomeScreen(
+            useDoh = useDoh,
+            onToggleDoh = { useDoh = !useDoh },
+            onPlay = { selectedMedia = it }
+        )
     }
 }
 
 @Composable
-fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
+fun NetStarHomeScreen(
+    useDoh: Boolean,
+    onToggleDoh: () -> Unit,
+    onPlay: (MediaContent) -> Unit
+) {
     val context = LocalContext.current
     val tabs = listOf("Movies", "Series", "Live TV", "Downloads")
     var selectedTab by remember { mutableStateOf("Movies") }
@@ -135,12 +169,10 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
     val sampleCatalog = remember {
         listOf(
             MediaContent("Big Buck Bunny", "Movies", "Animation • HD (HLS)", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
-            MediaContent("Sintel (Short Film)", "Movies", "Fantasy • MP4", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4"),
-            MediaContent("Tears of Steel", "Movies", "Sci-Fi • MP4", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"),
-            MediaContent("Elephants Dream", "Series", "S1 • EP1 (MP4)", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"),
-            MediaContent("For Bigger Blazes", "Series", "S1 • EP2 (MP4)", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"),
-            MediaContent("Sample Live Stream 1", "Live TV", "LIVE • HLS", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
-            MediaContent("Sample Live Stream 2", "Live TV", "LIVE • Test", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4")
+            MediaContent("Big Buck Bunny (MP4)", "Movies", "Animation • MP4", "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4"),
+            MediaContent("Sintel Trailer (MP4)", "Movies", "Fantasy • MP4", "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4"),
+            MediaContent("Elephants Dream (MP4)", "Series", "S1 • EP1 (MP4)", "https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4"),
+            MediaContent("Sample Live Stream 1", "Live TV", "LIVE • HLS", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")
         )
     }
 
@@ -151,7 +183,7 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        // Header + Search Bar
+        // Header + DoH Shield Toggle
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -164,22 +196,53 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
                 fontWeight = FontWeight.Bold
             )
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search movies, TV...", fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
-                singleLine = true,
-                modifier = Modifier.widthIn(min = 160.dp, max = 280.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color(0xFF38BDF8),
-                    unfocusedBorderColor = Color(0xFF334155)
+            // DoH ON/OFF Button
+            Button(
+                onClick = {
+                    onToggleDoh()
+                    val msg = if (!useDoh) "DoH ON (Cloudflare 1.1.1.1)" else "DoH OFF"
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (useDoh) Color(0xFF059669) else Color(0xFF334155)
+                ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = "DoH",
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp)
                 )
-            )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (useDoh) "DoH ON" else "DoH OFF",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Search Bar
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = { Text("Search movies, series, live TV...", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color(0xFF38BDF8),
+                unfocusedBorderColor = Color(0xFF334155)
+            )
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
 
         // Category Tabs
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
