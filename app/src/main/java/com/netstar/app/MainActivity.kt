@@ -1,6 +1,11 @@
 package com.netstar.app
 
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -15,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -34,10 +40,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import java.io.File
 
 data class MediaContent(
     val title: String,
-    val category: String, // "Movies", "Series", "Live TV"
+    val category: String, // "Movies", "Series", "Live TV", "Downloads"
     val info: String,
     val streamUrl: String
 )
@@ -53,6 +60,47 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+fun downloadVideo(context: Context, media: MediaContent) {
+    if (!media.streamUrl.endsWith(".mp4", ignoreCase = true)) {
+        Toast.makeText(
+            context,
+            "Direct .mp4 links mattum ippo download panna mudiyum.",
+            Toast.LENGTH_SHORT
+        ).show()
+        return
+    }
+    try {
+        val safeName = media.title.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".mp4"
+        val request = DownloadManager.Request(Uri.parse(media.streamUrl))
+            .setTitle(media.title)
+            .setDescription("Downloading in Net Star...")
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_MOVIES, safeName)
+
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        dm.enqueue(request)
+        Toast.makeText(context, "Download started: ${media.title}", Toast.LENGTH_SHORT).show()
+    } catch (e: Exception) {
+        Toast.makeText(context, "Download failed: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+    }
+}
+
+fun getDownloadedVideos(context: Context): List<MediaContent> {
+    val dir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: return emptyList()
+    val files = dir.listFiles() ?: return emptyList()
+    return files
+        .filter { it.isFile && it.name.endsWith(".mp4", ignoreCase = true) }
+        .map { file ->
+            val sizeMb = file.length() / (1024 * 1024)
+            MediaContent(
+                title = file.nameWithoutExtension.replace("_", " "),
+                category = "Downloads",
+                info = "Offline • ${sizeMb} MB",
+                streamUrl = Uri.fromFile(file).toString()
+            )
+        }
 }
 
 @Composable
@@ -72,24 +120,32 @@ fun NetStarApp() {
 
 @Composable
 fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
-    val tabs = listOf("Movies", "Series", "Live TV")
+    val context = LocalContext.current
+    val tabs = listOf("Movies", "Series", "Live TV", "Downloads")
     var selectedTab by remember { mutableStateOf("Movies") }
     var searchQuery by remember { mutableStateOf("") }
+    var downloadedList by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
 
-    // Test legal streams (Replace later with TMDB / IPTV .m3u / your sources)
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == "Downloads") {
+            downloadedList = getDownloadedVideos(context)
+        }
+    }
+
     val sampleCatalog = remember {
         listOf(
-            MediaContent("Big Buck Bunny", "Movies", "Animation • HD", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
-            MediaContent("Sintel (Short Film)", "Movies", "Fantasy • HD", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4"),
-            MediaContent("Tears of Steel", "Movies", "Sci-Fi • 4K", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"),
-            MediaContent("Elephants Dream", "Series", "S1 • EP1", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"),
-            MediaContent("For Bigger Blazes", "Series", "S1 • EP2", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"),
+            MediaContent("Big Buck Bunny", "Movies", "Animation • HD (HLS)", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
+            MediaContent("Sintel (Short Film)", "Movies", "Fantasy • MP4", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4"),
+            MediaContent("Tears of Steel", "Movies", "Sci-Fi • MP4", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4"),
+            MediaContent("Elephants Dream", "Series", "S1 • EP1 (MP4)", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4"),
+            MediaContent("For Bigger Blazes", "Series", "S1 • EP2 (MP4)", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4"),
             MediaContent("Sample Live Stream 1", "Live TV", "LIVE • HLS", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
             MediaContent("Sample Live Stream 2", "Live TV", "LIVE • Test", "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4")
         )
     }
 
-    val filteredList = sampleCatalog.filter {
+    val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else sampleCatalog
+    val filteredList = baseList.filter {
         (searchQuery.isNotBlank() && it.title.contains(searchQuery, ignoreCase = true)) ||
                 (searchQuery.isBlank() && it.category == selectedTab)
     }
@@ -114,7 +170,7 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
                 placeholder = { Text("Search movies, TV...", fontSize = 13.sp) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") },
                 singleLine = true,
-                modifier = Modifier.widthIn(min = 180.dp, max = 300.dp),
+                modifier = Modifier.widthIn(min = 160.dp, max = 280.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = Color(0xFF38BDF8),
@@ -125,8 +181,8 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Category Tabs (Movies / Series / Live TV)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Category Tabs
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             tabs.forEach { tab ->
                 var isFocused by remember { mutableStateOf(false) }
                 val isSelected = selectedTab == tab && searchQuery.isBlank()
@@ -142,31 +198,38 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
                             color = if (isFocused) Color.White else Color.Transparent,
                             shape = RoundedCornerShape(10.dp)
                         ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isSelected) Color(0xFF0284C7) else Color(0xFF1E293B)
                     )
                 ) {
-                    Text(text = tab, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(text = tab, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Grid Cards (Works with Phone Touch & Fire TV / Google TV Remote)
         if (filteredList.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No results found", color = Color.Gray)
+                Text(
+                    text = if (selectedTab == "Downloads") "Innum endha video-vum download pannala." else "No results found",
+                    color = Color.Gray
+                )
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 180.dp),
+                columns = GridCells.Adaptive(minSize = 160.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(filteredList) { item ->
-                    MediaCard(item = item, onClick = { onPlay(item) })
+                    MediaCard(
+                        item = item,
+                        onClick = { onPlay(item) },
+                        onDownload = { downloadVideo(context, item) }
+                    )
                 }
             }
         }
@@ -174,7 +237,7 @@ fun NetStarHomeScreen(onPlay: (MediaContent) -> Unit) {
 }
 
 @Composable
-fun MediaCard(item: MediaContent, onClick: () -> Unit) {
+fun MediaCard(item: MediaContent, onClick: () -> Unit, onDownload: () -> Unit) {
     var isFocused by remember { mutableStateOf(false) }
 
     Column(
@@ -189,7 +252,7 @@ fun MediaCard(item: MediaContent, onClick: () -> Unit) {
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
-            .padding(14.dp)
+            .padding(12.dp)
     ) {
         Box(
             modifier = Modifier
@@ -207,8 +270,26 @@ fun MediaCard(item: MediaContent, onClick: () -> Unit) {
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
-        Text(text = item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
-        Text(text = item.info, color = Color(0xFF94A3B8), fontSize = 12.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                Text(text = item.info, color = Color(0xFF94A3B8), fontSize = 11.sp, maxLines = 1)
+            }
+            if (item.category != "Live TV" && item.category != "Downloads") {
+                IconButton(onClick = onDownload, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Download,
+                        contentDescription = "Download",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
