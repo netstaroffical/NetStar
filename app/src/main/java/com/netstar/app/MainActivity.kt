@@ -81,6 +81,13 @@ data class ExtensionSource(
     val url: String
 )
 
+fun cleanBridgeBaseUrl(rawUrl: String): String {
+    return rawUrl.trim()
+        .removeSuffix("/")
+        .removeSuffix("/manifest.json")
+        .removeSuffix("/")
+}
+
 fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
     val baseClient = OkHttpClient.Builder().build()
     if (!useDoh) return baseClient
@@ -97,12 +104,15 @@ fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
     return baseClient.newBuilder().dns(doh).build()
 }
 
-suspend fun fetchBridgeCatalog(baseUrl: String, useDoh: Boolean): List<MediaContent> {
+suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): List<MediaContent> {
     return withContext(Dispatchers.IO) {
         try {
-            val cleanBase = baseUrl.trimEnd('/')
+            val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
             val client = createOkHttpClient(useDoh)
-            val manifestReq = Request.Builder().url("$cleanBase/manifest.json").build()
+            val manifestReq = Request.Builder()
+                .url("$cleanBase/manifest.json")
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
             val manifestRes = client.newCall(manifestReq).execute()
             val manifestJson = JSONObject(manifestRes.body?.string() ?: return@withContext emptyList())
 
@@ -117,7 +127,10 @@ suspend fun fetchBridgeCatalog(baseUrl: String, useDoh: Boolean): List<MediaCont
                 if (id.isBlank()) continue
 
                 val catUrl = "$cleanBase/catalog/$type/$id.json"
-                val catReq = Request.Builder().url(catUrl).build()
+                val catReq = Request.Builder()
+                    .url(catUrl)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .build()
                 val catRes = client.newCall(catReq).execute()
                 val catBody = catRes.body?.string() ?: continue
                 val metas = JSONObject(catBody).optJSONArray("metas") ?: continue
@@ -150,13 +163,16 @@ suspend fun fetchBridgeCatalog(baseUrl: String, useDoh: Boolean): List<MediaCont
     }
 }
 
-suspend fun fetchBridgeStreams(baseUrl: String, type: String, id: String, useDoh: Boolean): List<StreamSource> {
+suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, useDoh: Boolean): List<StreamSource> {
     return withContext(Dispatchers.IO) {
         try {
-            val cleanBase = baseUrl.trimEnd('/')
+            val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
             val client = createOkHttpClient(useDoh)
             val streamUrl = "$cleanBase/stream/$type/$id.json"
-            val req = Request.Builder().url(streamUrl).build()
+            val req = Request.Builder()
+                .url(streamUrl)
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
             val res = client.newCall(req).execute()
             val body = res.body?.string() ?: return@withContext emptyList()
 
@@ -287,10 +303,10 @@ fun NetStarApp() {
     val currentTheme = AppTheme.values().find { it.name == currentThemeName } ?: AppTheme.PINK_NEON
     var selectedLanguage by remember { mutableStateOf(prefs.getString("language", "All") ?: "All") }
 
+    // Default CNC Bridge updated to user's profile manifest URL (old .org removed)
     val defaultExtensions = remember {
         listOf(
-            ExtensionSource("CNC Bridge", "https://cncverse.dpdns.org"),
-            ExtensionSource("CNC Verse", "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json")
+            ExtensionSource("CNC Bridge", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json")
         )
     }
     var customExtensions by remember {
@@ -321,11 +337,7 @@ fun NetStarApp() {
         if (savedPlaylistUrl.isNotBlank()) {
             customLiveChannels = fetchM3uChannels(savedPlaylistUrl, useDoh)
         }
-        if (!activeExtension.url.endsWith(".json", ignoreCase = true)) {
-            bridgeCatalog = fetchBridgeCatalog(activeExtension.url, useDoh)
-        } else {
-            bridgeCatalog = emptyList()
-        }
+        bridgeCatalog = fetchBridgeCatalog(activeExtension.url, useDoh)
         isLoading = false
     }
 
@@ -481,7 +493,7 @@ fun NetStarApp() {
                             OutlinedTextField(
                                 value = newExtUrl,
                                 onValueChange = { newExtUrl = it },
-                                placeholder = { Text("https://bridge-url.example", fontSize = 12.sp) },
+                                placeholder = { Text("https://.../manifest.json", fontSize = 12.sp) },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -492,7 +504,7 @@ fun NetStarApp() {
                                         customExtensions = updated
                                         prefs.edit().putStringSet(
                                             "extensions",
-                                            updated.map { "${it.name}||${it.url}" }.toSet()
+                                            updated.map { "${it.name}\vert{}\vert{}${it.url}" }.toSet()
                                         ).apply()
                                         newExtName = ""
                                         newExtUrl = ""
@@ -504,6 +516,45 @@ fun NetStarApp() {
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Add Bridge")
+                            }
+
+                            // List & Delete added custom bridges/extensions
+                            if (customExtensions.isNotEmpty()) {
+                                Text("Added Bridges", color = Color.LightGray, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                customExtensions.forEach { ext ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(currentTheme.bg)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ext.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(ext.url, color = Color.Gray, fontSize = 10.sp, maxLines = 1)
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val updated = customExtensions.filterNot { it.name == ext.name && it.url == ext.url }
+                                                customExtensions = updated
+                                                prefs.edit().putStringSet(
+                                                    "extensions",
+                                                    updated.map { "${it.name}\vert{}\vert{}${it.url}" }.toSet()
+                                                ).apply()
+                                                if (activeExtensionName == ext.name) {
+                                                    activeExtensionName = "CNC Bridge"
+                                                    prefs.edit().putString("active_ext", "CNC Bridge").apply()
+                                                }
+                                                Toast.makeText(context, "Deleted: ${ext.name}", Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF4D6D), modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
                             }
 
                             Divider(color = Color.White.copy(alpha = 0.1f))
@@ -582,401 +633,4 @@ fun NetStarHomeScreen(
     val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else allOriginalItems
     val filteredList = baseList.filter { item ->
         val matchesTab = if (searchQuery.isNotBlank()) true else item.category == selectedTab
-        val matchesSearch = searchQuery.isBlank() || item.title.contains(searchQuery, ignoreCase = true)
-        val matchesLang = selectedTab == "Downloads" || selectedLanguage == "All" || item.language == "All" || item.language == selectedLanguage
-        matchesTab && matchesSearch && matchesLang
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.netstar_logo),
-                contentDescription = "Net Star Logo",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, theme.accent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Button(
-                    onClick = {
-                        onToggleDoh()
-                        Toast.makeText(context, if (!useDoh) "DoH ON" else "DoH OFF", Toast.LENGTH_SHORT).show()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = if (useDoh) Color(0xFF059669) else theme.card),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(Icons.Default.Shield, contentDescription = "DoH", tint = Color.White, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(3.dp))
-                    Text(if (useDoh) "ON" else "OFF", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Button(
-                    onClick = onOpenExtPicker,
-                    colors = ButtonDefaults.buttonColors(containerColor = theme.card),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(34.dp).border(1.dp, theme.accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                ) {
-                    Icon(Icons.Default.Extension, contentDescription = "Ext", tint = theme.accent, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(activeExtensionName.take(10), color = Color.White, fontSize = 11.sp, maxLines = 1)
-                }
-
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(theme.card)
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.accent, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search Live TV, Movies...", fontSize = 13.sp) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search", tint = theme.accent) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = theme.accent,
-                unfocusedBorderColor = Color.White.copy(alpha = 0.15f)
-            )
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            tabs.forEach { tab ->
-                var isFocused by remember { mutableStateOf(false) }
-                val isSelected = selectedTab == tab && searchQuery.isBlank()
-                Button(
-                    onClick = {
-                        selectedTab = tab
-                        searchQuery = ""
-                    },
-                    modifier = Modifier
-                        .onFocusChanged { isFocused = it.isFocused }
-                        .border(
-                            width = if (isFocused) 2.dp else 0.dp,
-                            color = if (isFocused) Color.White else Color.Transparent,
-                            shape = RoundedCornerShape(10.dp)
-                        ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isSelected) theme.accent else theme.card)
-                ) {
-                    Text(text = tab, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        if (isLoading && selectedTab != "Downloads") {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = theme.accent)
-            }
-        } else if (filteredList.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = when (selectedTab) {
-                        "Downloads" -> "Innum endha video-vum download pannala."
-                        "Live TV" -> "Channels illa. Settings-la .m3u playlist add pannunga alladhu Bridge check pannunga."
-                        else -> "Movies illa. Bridge link check pannunga / DoH ON panni paarunga."
-                    },
-                    color = Color.Gray,
-                    fontSize = 13.sp
-                )
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 155.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(filteredList) { item ->
-                    MediaCard(
-                        item = item,
-                        theme = theme,
-                        onClick = { onPlay(item) },
-                        onDownload = { downloadVideo(context, item) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun MediaCard(item: MediaContent, theme: AppTheme, onClick: () -> Unit, onDownload: () -> Unit) {
-    var isFocused by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(theme.card)
-            .border(
-                width = if (isFocused) 2.5.dp else 1.dp,
-                color = if (isFocused) theme.accent else Color.White.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(12.dp)
-            )
-            .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
-            .clickable { onClick() }
-            .padding(10.dp)
-    ) {
-        Box(
-            modifier = Modifier.fillMaxWidth().height(78.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = theme.accent, modifier = Modifier.size(36.dp))
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-                Text(text = item.info, color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1)
-            }
-            if (item.category == "Movies" && item.streamUrl.isNotBlank()) {
-                IconButton(onClick = onDownload, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Download, contentDescription = "Download", tint = theme.accent, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val availableSources = remember(media) {
-        if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl))
-    }
-    var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
-    var isPlaying by remember { mutableStateOf(true) }
-    var scaleMode by remember { mutableStateOf(MediaPlayer.ScaleType.SURFACE_BEST_FIT) }
-
-    var showAudioDialog by remember { mutableStateOf(false) }
-    var showSourcesDialog by remember { mutableStateOf(false) }
-    var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
-
-    val libVlc = remember {
-        LibVLC(
-            context,
-            arrayListOf(
-                "--network-caching=1500",
-                "--file-caching=1000",
-                "--avcodec-fast"
-            )
-        )
-    }
-
-    val mediaPlayer = remember(libVlc) {
-        MediaPlayer(libVlc)
-    }
-
-    LaunchedEffect(currentSourceUrl) {
-        val vlcMedia = Media(libVlc, Uri.parse(currentSourceUrl)).apply {
-            setHWDecoderEnabled(true, false)
-        }
-        mediaPlayer.media = vlcMedia
-        vlcMedia.release()
-        mediaPlayer.videoScale = scaleMode
-        mediaPlayer.play()
-        isPlaying = true
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            mediaPlayer.stop()
-            mediaPlayer.detachViews()
-            mediaPlayer.release()
-            libVlc.release()
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { ctx ->
-                VLCVideoLayout(ctx).also { layout ->
-                    mediaPlayer.attachViews(layout, null, false, false)
-                    mediaPlayer.videoScale = scaleMode
-                }
-            },
-            update = {
-                mediaPlayer.videoScale = scaleMode
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // Top Bar: Back + Title + Sources + Fit/Zoom + Audio
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f))
-                .padding(horizontal = 8.dp, vertical = 6.dp)
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
-            }
-            Text(text = media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Button(
-                onClick = { showSourcesDialog = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = theme.card)
-            ) {
-                Text("Sources", color = Color.White, fontSize = 12.sp)
-            }
-
-            Button(
-                onClick = {
-                    scaleMode = when (scaleMode) {
-                        MediaPlayer.ScaleType.SURFACE_BEST_FIT -> MediaPlayer.ScaleType.SURFACE_FILL
-                        MediaPlayer.ScaleType.SURFACE_FILL -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
-                        MediaPlayer.ScaleType.SURFACE_FIT_SCREEN -> MediaPlayer.ScaleType.SURFACE_16_9
-                        else -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
-                    }
-                    mediaPlayer.videoScale = scaleMode
-                    val label = when (scaleMode) {
-                        MediaPlayer.ScaleType.SURFACE_FILL -> "Zoom (Full Screen)"
-                        MediaPlayer.ScaleType.SURFACE_FIT_SCREEN -> "Stretch Fit"
-                        MediaPlayer.ScaleType.SURFACE_16_9 -> "16:9"
-                        else -> "Best Fit"
-                    }
-                    Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = theme.card)
-            ) {
-                Text("Fit/Zoom", color = Color.White, fontSize = 12.sp)
-            }
-
-            Button(
-                onClick = {
-                    val tracks = mediaPlayer.audioTracks?.mapNotNull { t ->
-                        if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null
-                    } ?: emptyList()
-                    audioTracks = tracks
-                    showAudioDialog = true
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = theme.card)
-            ) {
-                Text("Audio", color = Color.White, fontSize = 12.sp)
-            }
-        }
-
-        // Bottom Center Play/Pause Control
-        IconButton(
-            onClick = {
-                if (mediaPlayer.isPlaying) {
-                    mediaPlayer.pause()
-                    isPlaying = false
-                } else {
-                    mediaPlayer.play()
-                    isPlaying = true
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp)
-                .size(56.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.6f))
-        ) {
-            Icon(
-                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = "Play/Pause",
-                tint = Color.White,
-                modifier = Modifier.size(32.dp)
-            )
-        }
-
-        if (showSourcesDialog) {
-            AlertDialog(
-                onDismissRequest = { showSourcesDialog = false },
-                containerColor = theme.card,
-                title = { Text("Select Source", color = Color.White) },
-                text = {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        availableSources.forEach { src ->
-                            val isCurrent = src.url == currentSourceUrl
-                            TextButton(
-                                onClick = {
-                                    currentSourceUrl = src.url
-                                    showSourcesDialog = false
-                                    Toast.makeText(context, "Switched: ${src.name}", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = if (isCurrent) "✓ ${src.name}" else src.name,
-                                    color = if (isCurrent) theme.accent else Color.White
-                                )
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showSourcesDialog = false }) { Text("Close", color = theme.accent) }
-                }
-            )
-        }
-
-        if (showAudioDialog) {
-            AlertDialog(
-                onDismissRequest = { showAudioDialog = false },
-                containerColor = theme.card,
-                title = { Text("Select Audio Language", color = Color.White) },
-                text = {
-                    Column {
-                        if (audioTracks.isEmpty()) {
-                            Text("No extra audio tracks available.", color = Color.Gray)
-                        } else {
-                            audioTracks.forEach { (id, name) ->
-                                TextButton(
-                                    onClick = {
-                                        mediaPlayer.audioTrack = id
-                                        showAudioDialog = false
-                                        Toast.makeText(context, "Audio: $name", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(name, color = theme.accent)
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showAudioDialog = false }) { Text("Close", color = theme.accent) }
-                }
-            )
-        }
-    }
-}
+        val matchesSearch
