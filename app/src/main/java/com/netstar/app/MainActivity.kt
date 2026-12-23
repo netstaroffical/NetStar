@@ -39,12 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,6 +47,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
 import org.json.JSONObject
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
 import java.net.InetAddress
 
 enum class AppTheme(val label: String, val accent: Color, val bg: Color, val card: Color) {
@@ -124,7 +122,7 @@ suspend fun fetchBridgeCatalog(baseUrl: String, useDoh: Boolean): List<MediaCont
                 val catBody = catRes.body?.string() ?: continue
                 val metas = JSONObject(catBody).optJSONArray("metas") ?: continue
 
-                val limit = minOf(metas.length(), 20)
+                val limit = minOf(metas.length(), 25)
                 for (j in 0 until limit) {
                     val m = metas.getJSONObject(j)
                     val title = m.optString("name", "Untitled")
@@ -152,7 +150,6 @@ suspend fun fetchBridgeCatalog(baseUrl: String, useDoh: Boolean): List<MediaCont
     }
 }
 
-// Returns ALL available stream links (Sources) for switching inside the player
 suspend fun fetchBridgeStreams(baseUrl: String, type: String, id: String, useDoh: Boolean): List<StreamSource> {
     return withContext(Dispatchers.IO) {
         try {
@@ -336,7 +333,7 @@ fun NetStarApp() {
         Surface(modifier = Modifier.fillMaxSize(), color = currentTheme.bg) {
             if (selectedMedia != null) {
                 BackHandler { selectedMedia = null }
-                NetStarPlayerScreen(
+                NetStarLibVlcPlayerScreen(
                     media = selectedMedia!!,
                     theme = currentTheme,
                     onBack = { selectedMedia = null }
@@ -350,7 +347,7 @@ fun NetStarApp() {
                     onToggleDoh = { useDoh = !useDoh },
                     onOpenExtPicker = { showExtPicker = true },
                     onOpenSettings = { showSettings = true },
-                    customLiveChannels = customLiveChannels + bridgeCatalog,
+                    allOriginalItems = customLiveChannels + bridgeCatalog,
                     isLoading = isLoading,
                     onPlay = { item ->
                         if (item.streamUrl.isNotBlank()) {
@@ -566,7 +563,7 @@ fun NetStarHomeScreen(
     onToggleDoh: () -> Unit,
     onOpenExtPicker: () -> Unit,
     onOpenSettings: () -> Unit,
-    customLiveChannels: List<MediaContent>,
+    allOriginalItems: List<MediaContent>,
     isLoading: Boolean,
     onPlay: (MediaContent) -> Unit
 ) {
@@ -582,51 +579,7 @@ fun NetStarHomeScreen(
         }
     }
 
-    val defaultCatalog = remember {
-        listOf(
-            MediaContent(
-                "Sample Live Stream",
-                "Live TV",
-                "English",
-                "LIVE • HLS",
-                "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
-                sources = listOf(
-                    StreamSource("HLS Adaptive (Multi-Quality)", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
-                    StreamSource("Backup MP4", "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4")
-                )
-            ),
-            MediaContent(
-                "Big Buck Bunny (MP4)",
-                "Movies",
-                "English",
-                "Animation • MP4",
-                "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4",
-                sources = listOf(
-                    StreamSource("MP4 320p", "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4"),
-                    StreamSource("HLS Multi-Quality", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8")
-                )
-            ),
-            MediaContent(
-                "Sintel Trailer (MP4)",
-                "Movies",
-                "English",
-                "Fantasy • MP4",
-                "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4",
-                sources = listOf(StreamSource("480p MP4", "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4"))
-            ),
-            MediaContent(
-                "Elephants Dream (MP4)",
-                "Movies",
-                "English",
-                "Sci-Fi • MP4",
-                "https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4",
-                sources = listOf(StreamSource("Archive MP4", "https://archive.org/download/ElephantsDream/ed_1024_512kb.mp4"))
-            )
-        )
-    }
-
-    val fullCatalog = customLiveChannels + defaultCatalog
-    val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else fullCatalog
+    val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else allOriginalItems
     val filteredList = baseList.filter { item ->
         val matchesTab = if (searchQuery.isNotBlank()) true else item.category == selectedTab
         val matchesSearch = searchQuery.isBlank() || item.title.contains(searchQuery, ignoreCase = true)
@@ -742,8 +695,13 @@ fun NetStarHomeScreen(
         } else if (filteredList.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = if (selectedTab == "Downloads") "Innum endha video-vum download pannala." else "No results found",
-                    color = Color.Gray
+                    text = when (selectedTab) {
+                        "Downloads" -> "Innum endha video-vum download pannala."
+                        "Live TV" -> "Channels illa. Settings-la .m3u playlist add pannunga alladhu Bridge check pannunga."
+                        else -> "Movies illa. Bridge link check pannunga / DoH ON panni paarunga."
+                    },
+                    color = Color.Gray,
+                    fontSize = 13.sp
                 )
             }
         } else {
@@ -809,51 +767,69 @@ fun MediaCard(item: MediaContent, theme: AppTheme, onClick: () -> Unit, onDownlo
 }
 
 @Composable
-fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
+fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
     val context = LocalContext.current
     val availableSources = remember(media) {
         if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl))
     }
     var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
-    var resizeMode by remember { mutableStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var scaleMode by remember { mutableStateOf(MediaPlayer.ScaleType.SURFACE_BEST_FIT) }
 
     var showAudioDialog by remember { mutableStateOf(false) }
-    var showQualityDialog by remember { mutableStateOf(false) }
     var showSourcesDialog by remember { mutableStateOf(false) }
+    var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
 
-    var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
-    var qualityTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride?>>>(emptyList()) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    val exoPlayer = remember(currentSourceUrl) {
-        try {
-            ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(currentSourceUrl))
-                prepare()
-                playWhenReady = true
-            }
-        } catch (e: Exception) {
-            errorMessage = e.localizedMessage ?: "Player error"
-            null
-        }
+    val libVlc = remember {
+        LibVLC(
+            context,
+            arrayListOf(
+                "--network-caching=1500",
+                "--file-caching=1000",
+                "--avcodec-fast"
+            )
+        )
     }
 
-    DisposableEffect(currentSourceUrl) {
-        onDispose { exoPlayer?.release() }
+    val mediaPlayer = remember(libVlc) {
+        MediaPlayer(libVlc)
+    }
+
+    LaunchedEffect(currentSourceUrl) {
+        val vlcMedia = Media(libVlc, Uri.parse(currentSourceUrl)).apply {
+            setHWDecoderEnabled(true, false)
+        }
+        mediaPlayer.media = vlcMedia
+        vlcMedia.release()
+        mediaPlayer.videoScale = scaleMode
+        mediaPlayer.play()
+        isPlaying = true
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            mediaPlayer.stop()
+            mediaPlayer.detachViews()
+            mediaPlayer.release()
+            libVlc.release()
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        if (errorMessage != null) {
-            Text(text = "Error: $errorMessage", color = Color.Red, modifier = Modifier.align(Alignment.Center).padding(16.dp))
-        } else if (exoPlayer != null) {
-            AndroidView(
-                factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = true; this.resizeMode = resizeMode } },
-                update = { view -> view.resizeMode = resizeMode },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        AndroidView(
+            factory = { ctx ->
+                VLCVideoLayout(ctx).also { layout ->
+                    mediaPlayer.attachViews(layout, null, false, false)
+                    mediaPlayer.videoScale = scaleMode
+                }
+            },
+            update = {
+                mediaPlayer.videoScale = scaleMode
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
-        // Top Bar: Back + Title + Resize + Sources + Quality + Audio
+        // Top Bar: Back + Title + Sources + Fit/Zoom + Audio
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -869,7 +845,6 @@ fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit
             Text(text = media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             Spacer(modifier = Modifier.width(6.dp))
 
-            // 1. Sources Switcher
             Button(
                 onClick = { showSourcesDialog = true },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -878,51 +853,22 @@ fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit
                 Text("Sources", color = Color.White, fontSize = 12.sp)
             }
 
-            // 2. Video Quality (4K / 1080p / 720p / 480p / Auto)
             Button(
                 onClick = {
-                    val list = mutableListOf<Pair<String, TrackSelectionOverride?>>()
-                    list.add("Auto (Best)" to null)
-                    val groups = exoPlayer?.currentTracks?.groups ?: emptyList()
-                    for (group in groups) {
-                        if (group.type == C.TRACK_TYPE_VIDEO) {
-                            for (i in 0 until group.length) {
-                                val format = group.getTrackFormat(i)
-                                val h = format.height
-                                val label = when {
-                                    h >= 2160 -> "4K (${h}p)"
-                                    h >= 1080 -> "Full HD (${h}p)"
-                                    h >= 720 -> "HD (${h}p)"
-                                    h > 0 -> "${h}p"
-                                    else -> "Track ${i + 1}"
-                                }
-                                list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
-                            }
-                        }
+                    scaleMode = when (scaleMode) {
+                        MediaPlayer.ScaleType.SURFACE_BEST_FIT -> MediaPlayer.ScaleType.SURFACE_FILL
+                        MediaPlayer.ScaleType.SURFACE_FILL -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+                        MediaPlayer.ScaleType.SURFACE_FIT_SCREEN -> MediaPlayer.ScaleType.SURFACE_16_9
+                        else -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
                     }
-                    qualityTracks = list.distinctBy { it.first }
-                    showQualityDialog = true
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = theme.card)
-            ) {
-                Text("Quality", color = Color.White, fontSize = 12.sp)
-            }
-
-            // 3. Resize / Full Screen Zoom
-            Button(
-                onClick = {
-                    resizeMode = when (resizeMode) {
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    mediaPlayer.videoScale = scaleMode
+                    val label = when (scaleMode) {
+                        MediaPlayer.ScaleType.SURFACE_FILL -> "Zoom (Full Screen)"
+                        MediaPlayer.ScaleType.SURFACE_FIT_SCREEN -> "Stretch Fit"
+                        MediaPlayer.ScaleType.SURFACE_16_9 -> "16:9"
+                        else -> "Best Fit"
                     }
-                    val modeName = when (resizeMode) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom (Full Screen)"
-                        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Stretch Fit"
-                        else -> "Normal Fit"
-                    }
-                    Toast.makeText(context, modeName, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = theme.card)
@@ -930,21 +876,12 @@ fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit
                 Text("Fit/Zoom", color = Color.White, fontSize = 12.sp)
             }
 
-            // 4. Audio Language Track
             Button(
                 onClick = {
-                    val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
-                    val groups = exoPlayer?.currentTracks?.groups ?: emptyList()
-                    for (group in groups) {
-                        if (group.type == C.TRACK_TYPE_AUDIO) {
-                            for (i in 0 until group.length) {
-                                val format = group.getTrackFormat(i)
-                                val label = format.label ?: format.language ?: "Audio Track ${list.size + 1}"
-                                list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
-                            }
-                        }
-                    }
-                    audioTracks = list
+                    val tracks = mediaPlayer.audioTracks?.mapNotNull { t ->
+                        if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null
+                    } ?: emptyList()
+                    audioTracks = tracks
                     showAudioDialog = true
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -954,7 +891,32 @@ fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit
             }
         }
 
-        // Sources Dialog
+        // Bottom Center Play/Pause Control
+        IconButton(
+            onClick = {
+                if (mediaPlayer.isPlaying) {
+                    mediaPlayer.pause()
+                    isPlaying = false
+                } else {
+                    mediaPlayer.play()
+                    isPlaying = true
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 24.dp)
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.6f))
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = "Play/Pause",
+                tint = Color.White,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+
         if (showSourcesDialog) {
             AlertDialog(
                 onDismissRequest = { showSourcesDialog = false },
@@ -986,67 +948,26 @@ fun NetStarPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit
             )
         }
 
-        // Quality Dialog
-        if (showQualityDialog) {
-            AlertDialog(
-                onDismissRequest = { showQualityDialog = false },
-                containerColor = theme.card,
-                title = { Text("Video Quality", color = Color.White) },
-                text = {
-                    Column {
-                        qualityTracks.forEach { (label, override) ->
-                            TextButton(
-                                onClick = {
-                                    exoPlayer?.let { player ->
-                                        val builder = player.trackSelectionParameters.buildUpon()
-                                        if (override == null) {
-                                            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                                        } else {
-                                            builder.setOverrideForType(override)
-                                        }
-                                        player.trackSelectionParameters = builder.build()
-                                    }
-                                    showQualityDialog = false
-                                    Toast.makeText(context, "Quality: $label", Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(label, color = theme.accent)
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showQualityDialog = false }) { Text("Close", color = theme.accent) }
-                }
-            )
-        }
-
-        // Audio Dialog
         if (showAudioDialog) {
             AlertDialog(
                 onDismissRequest = { showAudioDialog = false },
                 containerColor = theme.card,
-                title = { Text("Select Audio Track", color = Color.White) },
+                title = { Text("Select Audio Language", color = Color.White) },
                 text = {
                     Column {
                         if (audioTracks.isEmpty()) {
-                            Text("Indha video-la oru audio track mattum dhaan irukku.", color = Color.Gray)
+                            Text("No extra audio tracks available.", color = Color.Gray)
                         } else {
-                            audioTracks.forEach { (label, override) ->
+                            audioTracks.forEach { (id, name) ->
                                 TextButton(
                                     onClick = {
-                                        exoPlayer?.let { player ->
-                                            player.trackSelectionParameters = player.trackSelectionParameters
-                                                .buildUpon()
-                                                .setOverrideForType(override)
-                                                .build()
-                                        }
+                                        mediaPlayer.audioTrack = id
                                         showAudioDialog = false
+                                        Toast.makeText(context, "Audio: $name", Toast.LENGTH_SHORT).show()
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(label, color = theme.accent)
+                                    Text(name, color = theme.accent)
                                 }
                             }
                         }
