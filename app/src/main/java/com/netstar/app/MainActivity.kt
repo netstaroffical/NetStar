@@ -19,10 +19,13 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -41,8 +44,12 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.net.InetAddress
 
@@ -53,7 +60,7 @@ data class MediaContent(
     val streamUrl: String
 )
 
-// Cloudflare DNS-over-HTTPS (DoH) client for future scraping / API calls
+// Cloudflare DNS-over-HTTPS (DoH) client
 fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
     val baseClient = OkHttpClient.Builder().build()
     if (!useDoh) return baseClient
@@ -70,6 +77,49 @@ fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
     return baseClient.newBuilder()
         .dns(doh)
         .build()
+}
+
+// Parse .m3u / .m3u8 IPTV Playlist into Live TV channels
+suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaContent> {
+    return withContext(Dispatchers.IO) {
+        try {
+            val client = createOkHttpClient(useDoh)
+            val request = Request.Builder().url(playlistUrl).build()
+            val response = client.newCall(request).execute()
+            val body = response.body?.string() ?: return@withContext emptyList()
+
+            val channels = mutableListOf<MediaContent>()
+            val lines = body.lines()
+            var currentTitle = "Live Channel"
+            var currentGroup = "Live TV"
+
+            for (rawLine in lines) {
+                val line = rawLine.trim()
+                if (line.startsWith("#EXTINF:")) {
+                    val commaIndex = line.lastIndexOf(',')
+                    if (commaIndex != -1 && commaIndex < line.length - 1) {
+                        currentTitle = line.substring(commaIndex + 1).trim()
+                    }
+                    val groupMatch = Regex("""group-title="([^"]*)"""").find(line)
+                    currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "Live TV" } ?: "Live TV"
+                } else if (line.startsWith("http://") || line.startsWith("https://")) {
+                    channels.add(
+                        MediaContent(
+                            title = currentTitle,
+                            category = "Live TV",
+                            info = "LIVE • $currentGroup",
+                            streamUrl = line
+                        )
+                    )
+                    currentTitle = "Live Channel"
+                    currentGroup = "Live TV"
+                }
+            }
+            channels
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -130,8 +180,27 @@ fun getDownloadedVideos(context: Context): List<MediaContent> {
 
 @Composable
 fun NetStarApp() {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("netstar_prefs", Context.MODE_PRIVATE) }
+
     var selectedMedia by remember { mutableStateOf<MediaContent?>(null) }
-    var useDoh by remember { mutableStateOf(true) }
+    var useDoh by remember { mutableStateOf(false) } // Default OFF for Indian servers
+    var showSettings by remember { mutableStateOf(false) }
+    var savedPlaylistUrl by remember {
+        mutableStateOf(prefs.getString("m3u_url", "") ?: "")
+    }
+    var customLiveChannels by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
+    var isLoadingPlaylist by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    // Auto-load saved playlist on app start
+    LaunchedEffect(savedPlaylistUrl) {
+        if (savedPlaylistUrl.isNotBlank()) {
+            isLoadingPlaylist = true
+            customLiveChannels = fetchM3uChannels(savedPlaylistUrl, useDoh)
+            isLoadingPlaylist = false
+        }
+    }
 
     if (selectedMedia != null) {
         BackHandler { selectedMedia = null }
@@ -143,7 +212,92 @@ fun NetStarApp() {
         NetStarHomeScreen(
             useDoh = useDoh,
             onToggleDoh = { useDoh = !useDoh },
+            onOpenSettings = { showSettings = true },
+            customLiveChannels = customLiveChannels,
+            isLoadingPlaylist = isLoadingPlaylist,
             onPlay = { selectedMedia = it }
+        )
+    }
+
+    // Settings Dialog: Live TV Playlist (.m3u / .m3u8) Manager
+    if (showSettings) {
+        var inputUrl by remember { mutableStateOf(savedPlaylistUrl) }
+        AlertDialog(
+            onDismissRequest = { showSettings = false },
+            containerColor = Color(0xFF1E293B),
+            title = {
+                Text("Live TV Settings", color = Color.White, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Unga .m3u / .m3u8 IPTV provider link (e.g. JioTV+ / CNC Verse playlist URL) inga paste pannunga:",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 13.sp
+                    )
+                    OutlinedTextField(
+                        value = inputUrl,
+                        onValueChange = { inputUrl = it },
+                        placeholder = { Text("https://example.com/playlist.m3u", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF38BDF8),
+                            unfocusedBorderColor = Color(0xFF475569)
+                        )
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                val trimmed = inputUrl.trim()
+                                if (trimmed.isNotBlank()) {
+                                    prefs.edit().putString("m3u_url", trimmed).apply()
+                                    savedPlaylistUrl = trimmed
+                                    showSettings = false
+                                    Toast.makeText(context, "Playlist loading...", Toast.LENGTH_SHORT).show()
+                                    scope.launch {
+                                        isLoadingPlaylist = true
+                                        val loaded = fetchM3uChannels(trimmed, useDoh)
+                                        customLiveChannels = loaded
+                                        isLoadingPlaylist = false
+                                        Toast.makeText(
+                                            context,
+                                            if (loaded.isNotEmpty()) "${loaded.size} channels loaded!" else "Channels load aagala. Link check pannunga.",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add & Load")
+                        }
+
+                        if (savedPlaylistUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    prefs.edit().remove("m3u_url").apply()
+                                    savedPlaylistUrl = ""
+                                    inputUrl = ""
+                                    customLiveChannels = emptyList()
+                                    Toast.makeText(context, "Playlist cleared", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, tint = Color.Red, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Clear", color = Color.Red)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettings = false }) {
+                    Text("Close", color = Color(0xFF38BDF8))
+                }
+            }
         )
     }
 }
@@ -152,6 +306,9 @@ fun NetStarApp() {
 fun NetStarHomeScreen(
     useDoh: Boolean,
     onToggleDoh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    customLiveChannels: List<MediaContent>,
+    isLoadingPlaylist: Boolean,
     onPlay: (MediaContent) -> Unit
 ) {
     val context = LocalContext.current
@@ -166,7 +323,7 @@ fun NetStarHomeScreen(
         }
     }
 
-    val sampleCatalog = remember {
+    val defaultCatalog = remember {
         listOf(
             MediaContent("Big Buck Bunny", "Movies", "Animation • HD (HLS)", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"),
             MediaContent("Big Buck Bunny (MP4)", "Movies", "Animation • MP4", "https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4"),
@@ -176,14 +333,15 @@ fun NetStarHomeScreen(
         )
     }
 
-    val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else sampleCatalog
+    val fullCatalog = defaultCatalog + customLiveChannels
+    val baseList = if (selectedTab == "Downloads" && searchQuery.isBlank()) downloadedList else fullCatalog
     val filteredList = baseList.filter {
         (searchQuery.isNotBlank() && it.title.contains(searchQuery, ignoreCase = true)) ||
                 (searchQuery.isBlank() && it.category == selectedTab)
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        // Header + DoH Shield Toggle
+        // Header + DoH Toggle + Settings Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -196,32 +354,53 @@ fun NetStarHomeScreen(
                 fontWeight = FontWeight.Bold
             )
 
-            // DoH ON/OFF Button
-            Button(
-                onClick = {
-                    onToggleDoh()
-                    val msg = if (!useDoh) "DoH ON (Cloudflare 1.1.1.1)" else "DoH OFF"
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (useDoh) Color(0xFF059669) else Color(0xFF334155)
-                ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(10.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = "DoH",
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (useDoh) "DoH ON" else "DoH OFF",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                // DoH ON/OFF Button
+                Button(
+                    onClick = {
+                        onToggleDoh()
+                        val msg = if (!useDoh) "DoH ON (Cloudflare 1.1.1.1)" else "DoH OFF"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (useDoh) Color(0xFF059669) else Color(0xFF334155)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = "DoH",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (useDoh) "DoH ON" else "DoH OFF",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Settings Button (Live TV Playlist)
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF1E293B))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
@@ -272,9 +451,17 @@ fun NetStarHomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        if (filteredList.isEmpty()) {
+        if (selectedTab == "Live TV" && isLoadingPlaylist) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = Color(0xFF38BDF8))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Loading Live TV playlist...", color = Color.Gray)
+                }
+            }
+        } else if (filteredList.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = if (selectedTab == "Downloads") "Innum endha video-vum download pannala." else "No results found",
@@ -399,7 +586,6 @@ fun NetStarPlayerScreen(media: MediaContent, onBack: () -> Unit) {
             )
         }
 
-        // Top Bar: Back + Title + Built-in Audio Switch Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
