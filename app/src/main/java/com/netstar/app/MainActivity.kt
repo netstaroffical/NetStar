@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -57,6 +58,9 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -93,7 +97,8 @@ enum class AppTheme(val label: String, val accent: Color, val bg: Color, val car
 data class StreamSource(
     val name: String,
     val url: String,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val clearKey: String? = null // format: "keyIdHex:keyHex"
 )
 
 data class MediaContent(
@@ -107,7 +112,8 @@ data class MediaContent(
     val sources: List<StreamSource> = emptyList(),
     val bridgeId: String? = null,
     val bridgeType: String? = null,
-    val bridgeUrl: String? = null
+    val bridgeUrl: String? = null,
+    val clearKey: String? = null
 )
 
 data class BridgeSource(
@@ -120,6 +126,27 @@ fun cleanBridgeBaseUrl(rawUrl: String): String {
         .removeSuffix("/")
         .removeSuffix("/manifest.json")
         .removeSuffix("/")
+}
+
+fun hexToBase64Url(hex: String): String {
+    val clean = hex.replace("-", "").trim()
+    val bytes = ByteArray(clean.length / 2)
+    for (i in bytes.indices) {
+        bytes[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+    }
+    return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+}
+
+fun buildClearKeyJson(keyIdKeyPair: String): String? {
+    val parts = keyIdKeyPair.trim().split(":")
+    if (parts.size != 2) return null
+    return try {
+        val kid = hexToBase64Url(parts[0])
+        val k = hexToBase64Url(parts[1])
+        """{"keys":[{"kty":"oct","k":"$k","kid":"$kid"}],"type":"temporary"}"""
+    } catch (e: Exception) {
+        null
+    }
 }
 
 fun createOkHttpClient(useDoh: Boolean): OkHttpClient {
@@ -154,7 +181,7 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
             val catalogNames = mutableListOf<String>()
             val results = mutableListOf<MediaContent>()
 
-            val maxCatalogs = minOf(catalogs.length(), 20)
+            val maxCatalogs = minOf(catalogs.length(), 15)
             for (i in 0 until maxCatalogs) {
                 val cat = catalogs.getJSONObject(i)
                 val type = cat.optString("type", "movie")
@@ -259,6 +286,8 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
             var currentTitle = "Live Channel"
             var currentGroup = "Live TV"
             var currentLogo: String? = null
+            var currentClearKey: String? = null
+            var currentHeaders = mutableMapOf<String, String>()
 
             for (rawLine in lines) {
                 val line = rawLine.trim()
@@ -271,12 +300,21 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
                     currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "Live TV" } ?: "Live TV"
                     val logoMatch = Regex("""tvg-logo="([^"]*)"""").find(line)
                     currentLogo = logoMatch?.groupValues?.getOrNull(1)?.ifBlank { null }
+                } else if (line.startsWith("#KODIPROP:inputstream.adaptive.license_key=")) {
+                    val value = line.substringAfter("license_key=").trim()
+                    if (value.contains(":")) currentClearKey = value
+                } else if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
+                    currentHeaders["User-Agent"] = line.substringAfter("http-user-agent=").trim()
+                } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
+                    currentHeaders["Referer"] = line.substringAfter("http-referrer=").trim()
                 } else if (line.startsWith("http://") || line.startsWith("https://")) {
                     val lang = when {
                         currentTitle.contains("tamil", true) || currentGroup.contains("tamil", true) -> "Tamil"
                         currentTitle.contains("malayalam", true) || currentGroup.contains("malayalam", true) -> "Malayalam"
                         else -> "All"
                     }
+                    val srcHeaders = currentHeaders.toMap()
+                    val srcKey = currentClearKey
                     channels.add(
                         MediaContent(
                             title = currentTitle,
@@ -286,12 +324,15 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
                             info = "LIVE • $currentGroup",
                             iconUrl = currentLogo,
                             streamUrl = line,
-                            sources = listOf(StreamSource("Default Live", line))
+                            sources = listOf(StreamSource("Default Live", line, srcHeaders, srcKey)),
+                            clearKey = srcKey
                         )
                     )
                     currentTitle = "Live Channel"
                     currentGroup = "Live TV"
                     currentLogo = null
+                    currentClearKey = null
+                    currentHeaders = mutableMapOf()
                 }
             }
             channels
@@ -475,19 +516,30 @@ fun NetStarApp() {
 
     var systemLanguage by remember { mutableStateOf(prefs.getString("sys_lang", "English") ?: "English") }
     var filterLanguage by remember { mutableStateOf(prefs.getString("filter_lang", "All") ?: "All") }
-    // Player Mode: "AUTO" (Live TV->Exo, Movies->LibVLC), "LIBVLC", "EXTERNAL"
     var playerMode by remember { mutableStateOf(prefs.getString("player_mode", "AUTO") ?: "AUTO") }
 
-    var savedBridges by remember {
-        val saved = prefs.getStringSet("bridges_v3", emptySet()) ?: emptySet()
+    // Default free Indian Live TV M3U playlist
+    var savedPlaylistUrl by remember {
         mutableStateOf(
+            prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/countries/in.m3u")
+                ?: "https://iptv-org.github.io/iptv/countries/in.m3u"
+        )
+    }
+
+    // Default Cinemeta Movies catalog (additional stream bridges can be added manually in Settings)
+    var savedBridges by remember {
+        val saved = prefs.getStringSet("bridges_v4", null)
+        val initial = if (saved == null) {
+            listOf(BridgeSource("Cinemeta (Movies)", "https://v3-cinemeta.strem.io/manifest.json"))
+        } else {
             saved.mapNotNull {
                 val parts = it.split("||")
                 if (parts.size == 2) BridgeSource(parts[0], parts[1]) else null
             }
-        )
+        }
+        mutableStateOf(initial)
     }
-    var activeBridgeName by remember { mutableStateOf(prefs.getString("active_bridge_v3", "") ?: "") }
+    var activeBridgeName by remember { mutableStateOf(prefs.getString("active_bridge_v4", "") ?: "") }
     val activeBridge = savedBridges.find { it.name == activeBridgeName }
 
     var favoriteTitles by remember {
@@ -498,7 +550,6 @@ fun NetStarApp() {
     var useDoh by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showBridgePicker by remember { mutableStateOf(false) }
-    var savedPlaylistUrl by remember { mutableStateOf(prefs.getString("m3u_url", "") ?: "") }
     var customLiveChannels by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
     var bridgeCatalogs by remember { mutableStateOf<List<String>>(emptyList()) }
     var bridgeItems by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
@@ -506,7 +557,7 @@ fun NetStarApp() {
     var refreshTrigger by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    // Netflix-style Auto-Load & Auto-Reload from ALL saved bridges on launch (or selected bridge)
+    // Netflix-style auto-load & auto-reload on launch
     LaunchedEffect(showSplash, activeBridgeName, savedBridges, savedPlaylistUrl, useDoh, refreshTrigger) {
         if (showSplash) return@LaunchedEffect
         isLoading = true
@@ -544,7 +595,7 @@ fun NetStarApp() {
                 val m = selectedMedia!!
                 val useLibVlc = when (playerMode) {
                     "LIBVLC" -> true
-                    else -> m.category != "Live TV"
+                    else -> m.category != "Live TV" && !m.streamUrl.contains(".mpd", true)
                 }
                 if (useLibVlc) {
                     NetStarLibVlcPlayerScreen(media = m, theme = currentTheme, onBack = { selectedMedia = null })
@@ -595,7 +646,7 @@ fun NetStarApp() {
                                             selectedMedia = item.copy(streamUrl = streams.first().url, sources = streams)
                                         }
                                     } else {
-                                        Toast.makeText(context, "Stream link kidaikkala.", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "Stream link illa. Settings-la stream bridge add pannunga.", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             }
@@ -604,7 +655,6 @@ fun NetStarApp() {
                 )
             }
 
-            // Bridge Picker
             if (showBridgePicker) {
                 AlertDialog(
                     onDismissRequest = { showBridgePicker = false },
@@ -612,7 +662,6 @@ fun NetStarApp() {
                     title = { Text("Select Bridge", color = Color.White, fontWeight = FontWeight.Bold) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // Option to show All saved bridges combined
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -620,7 +669,7 @@ fun NetStarApp() {
                                     .background(if (activeBridgeName.isBlank()) currentTheme.accent.copy(alpha = 0.2f) else Color.Transparent)
                                     .clickable {
                                         activeBridgeName = ""
-                                        prefs.edit().remove("active_bridge_v3").apply()
+                                        prefs.edit().remove("active_bridge_v4").apply()
                                         showBridgePicker = false
                                     }
                                     .padding(10.dp),
@@ -633,32 +682,28 @@ fun NetStarApp() {
                                 }
                             }
 
-                            if (savedBridges.isEmpty()) {
-                                Text("Bridge illa. Settings-la add pannunga.", color = Color.Gray, fontSize = 13.sp)
-                            } else {
-                                savedBridges.forEach { b ->
-                                    val isSelected = b.name == activeBridgeName
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isSelected) currentTheme.accent.copy(alpha = 0.2f) else Color.Transparent)
-                                            .clickable {
-                                                activeBridgeName = b.name
-                                                prefs.edit().putString("active_bridge_v3", b.name).apply()
-                                                showBridgePicker = false
-                                            }
-                                            .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(b.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                            Text(b.url, color = Color.Gray, fontSize = 10.sp, maxLines = 1)
+                            savedBridges.forEach { b ->
+                                val isSelected = b.name == activeBridgeName
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) currentTheme.accent.copy(alpha = 0.2f) else Color.Transparent)
+                                        .clickable {
+                                            activeBridgeName = b.name
+                                            prefs.edit().putString("active_bridge_v4", b.name).apply()
+                                            showBridgePicker = false
                                         }
-                                        if (isSelected) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = currentTheme.accent)
-                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(b.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text(b.url, color = Color.Gray, fontSize = 10.sp, maxLines = 1)
+                                    }
+                                    if (isSelected) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = currentTheme.accent)
                                     }
                                 }
                             }
@@ -675,12 +720,14 @@ fun NetStarApp() {
                 )
             }
 
-            // Organized Settings Dialog with Folders
             if (showSettings) {
                 var expandedFolder by remember { mutableStateOf("Themes") }
                 var inputM3u by remember { mutableStateOf(savedPlaylistUrl) }
                 var newBridgeName by remember { mutableStateOf("") }
                 var newBridgeUrl by remember { mutableStateOf("") }
+                var directUrlTitle by remember { mutableStateOf("Direct Stream") }
+                var directUrlInput by remember { mutableStateOf("") }
+                var directClearKey by remember { mutableStateOf("") }
 
                 AlertDialog(
                     onDismissRequest = { showSettings = false },
@@ -764,7 +811,7 @@ fun NetStarApp() {
                             if (expandedFolder == "Player") {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     listOf(
-                                        "AUTO" to "In-App (Live: Exo, Movies: LibVLC)",
+                                        "AUTO" to "In-App (Live/MPD: Exo, Movies: LibVLC)",
                                         "LIBVLC" to "LibVLC Player Only",
                                         "EXTERNAL" to "External Player (Phone / TV)"
                                     ).forEach { (code, label) ->
@@ -814,7 +861,7 @@ fun NetStarApp() {
                                             val b = BridgeSource(newBridgeName.trim(), newBridgeUrl.trim())
                                             val updated = savedBridges + b
                                             savedBridges = updated
-                                            prefs.edit().putStringSet("bridges_v3", updated.map { "${it.name}||${it.url}" }.toSet()).apply()
+                                            prefs.edit().putStringSet("bridges_v4", updated.map { "${it.name}||${it.url}" }.toSet()).apply()
                                             newBridgeName = ""
                                             newBridgeUrl = ""
                                             Toast.makeText(context, "Bridge added!", Toast.LENGTH_SHORT).show()
@@ -838,10 +885,10 @@ fun NetStarApp() {
                                         IconButton(onClick = {
                                             val updated = savedBridges.filterNot { it.name == b.name && it.url == b.url }
                                             savedBridges = updated
-                                            prefs.edit().putStringSet("bridges_v3", updated.map { "${it.name}||${it.url}" }.toSet()).apply()
+                                            prefs.edit().putStringSet("bridges_v4", updated.map { "${it.name}||${it.url}" }.toSet()).apply()
                                             if (activeBridgeName == b.name) {
                                                 activeBridgeName = ""
-                                                prefs.edit().remove("active_bridge_v3").apply()
+                                                prefs.edit().remove("active_bridge_v4").apply()
                                             }
                                         }) {
                                             Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF4D6D))
@@ -866,11 +913,66 @@ fun NetStarApp() {
                                     }
                                     if (savedPlaylistUrl.isNotBlank()) {
                                         OutlinedButton(onClick = {
-                                            prefs.edit().remove("m3u_url").apply()
+                                            prefs.edit().putString("m3u_url", "").apply()
                                             savedPlaylistUrl = ""
                                             inputM3u = ""
                                             customLiveChannels = emptyList()
                                         }) { Text("Clear", color = Color.Red) }
+                                    }
+                                }
+                            }
+
+                            SettingsFolderHeader("6. Play Direct Video URL", expandedFolder == "DirectUrl", currentTheme.accent) {
+                                expandedFolder = if (expandedFolder == "DirectUrl") "" else "DirectUrl"
+                            }
+                            if (expandedFolder == "DirectUrl") {
+                                OutlinedTextField(
+                                    value = directUrlTitle,
+                                    onValueChange = { directUrlTitle = it },
+                                    placeholder = { Text("Video Name (Optional)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = directUrlInput,
+                                    onValueChange = { directUrlInput = it },
+                                    placeholder = { Text("https://... (.m3u8 / .mp4 / .mpd)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = directClearKey,
+                                    onValueChange = { directClearKey = it },
+                                    placeholder = { Text("Optional ClearKey (keyId:key)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = {
+                                            val url = directUrlInput.trim()
+                                            val key = directClearKey.trim().ifBlank { null }
+                                            if (url.startsWith("http://") || url.startsWith("https://")) {
+                                                val cat = if (url.contains(".m3u8", true) || url.contains(".mpd", true)) "Live TV" else "Movies"
+                                                selectedMedia = MediaContent(
+                                                    title = directUrlTitle.ifBlank { "Direct Stream" },
+                                                    category = cat,
+                                                    info = "Direct URL",
+                                                    streamUrl = url,
+                                                    sources = listOf(StreamSource("Direct Link", url, emptyMap(), key)),
+                                                    clearKey = key
+                                                )
+                                                showSettings = false
+                                            } else {
+                                                Toast.makeText(context, "Valid http/https URL podunga.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
+                                    ) {
+                                        Text("Play Now")
+                                    }
+                                    OutlinedButton(onClick = { directUrlInput = ""; directClearKey = "" }) {
+                                        Text("Clear", color = Color.LightGray)
                                     }
                                 }
                             }
@@ -926,7 +1028,6 @@ fun NetStarHomeScreen(
     onPlay: (MediaContent) -> Unit
 ) {
     val context = LocalContext.current
-    // Default app open aanadhum Movies load aagum (Netflix style)
     var selectedTab by remember { mutableStateOf("Movies") }
     var selectedCatalog by remember { mutableStateOf("All") }
     var searchQuery by remember { mutableStateOf("") }
@@ -1045,7 +1146,7 @@ fun NetStarHomeScreen(
                 )
             }
 
-            if (catalogNames.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
+            if (catalogNames.isNotEmpty() && selectedTab == "Movies") {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1164,7 +1265,7 @@ fun MediaCard(
 fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
     val context = LocalContext.current
     val availableSources = remember(media) {
-        if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl))
+        if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl, emptyMap(), media.clearKey))
     }
     var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
     val activeSource = availableSources.find { it.url == currentSourceUrl } ?: availableSources.first()
@@ -1180,7 +1281,7 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
     var isPlayingState by remember { mutableStateOf(true) }
     val focusRequester = remember { FocusRequester() }
 
-    val exoPlayer = remember(currentSourceUrl) {
+    val exoPlayer = remember(currentSourceUrl, activeSource.clearKey) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent(activeSource.headers["User-Agent"] ?: "Mozilla/5.0")
@@ -1189,11 +1290,28 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
             .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(8))
 
+        val clearKeyJson = activeSource.clearKey?.let { buildClearKeyJson(it) }
+        if (clearKeyJson != null) {
+            val drmCallback = LocalMediaDrmCallback(clearKeyJson.toByteArray(Charsets.UTF_8))
+            val drmSessionManager = DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .build(drmCallback)
+            mediaSourceFactory.setDrmSessionManagerProvider { drmSessionManager }
+        }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(8000, 30000, 1000, 2000)
+            .build()
+
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 2500, 5000).build())
+            .setLoadControl(loadControl)
             .build()
             .apply {
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setForceHighestSupportedBitrate(true)
+                    .build()
                 setMediaItem(MediaItem.fromUri(currentSourceUrl))
                 prepare()
                 playWhenReady = true
@@ -1278,7 +1396,6 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
         }
 
         if (showControls) {
-            // Top Bar: ONLY Back + Video Name
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1287,7 +1404,6 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
                 Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
 
-            // Bottom Bar: Sources, Quality, Audio, Zoom/Fit, External
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.65f)).padding(8.dp).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1494,7 +1610,6 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
         }
 
         if (showControls) {
-            // Top Bar: ONLY Back + Video Name
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1503,7 +1618,6 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
                 Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
 
-            // Bottom Bar: Sources, HW/SW, Audio, Zoom/Fit, External
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.65f)).padding(8.dp).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
