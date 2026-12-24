@@ -814,10 +814,749 @@ fun NetStarApp() {
                                             val b = BridgeSource(newBridgeName.trim(), newBridgeUrl.trim())
                                             val updated = savedBridges + b
                                             savedBridges = updated
-                                            prefs.edit().putStringSet("bridges_v3", updated.map { "${it.name}\vert{}\vert{}${it.url}" }.toSet()).apply()
+                                            prefs.edit().putStringSet("bridges_v3", updated.map { "${it.name}||${it.url}" }.toSet()).apply()
                                             newBridgeName = ""
                                             newBridgeUrl = ""
                                             Toast.makeText(context, "Bridge added!", Toast.LENGTH_SHORT).show()
                                         }
                                     },
-                                    
+                                    colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
+                                ) {
+                                    Text("Add Bridge")
+                                }
+
+                                savedBridges.forEach { b ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(currentTheme.bg).padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(b.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(b.url, color = Color.Gray, fontSize = 10.sp, maxLines = 1)
+                                        }
+                                        IconButton(onClick = {
+                                            val updated = savedBridges.filterNot { it.name == b.name && it.url == b.url }
+                                            savedBridges = updated
+                                            prefs.edit().putStringSet("bridges_v3", updated.map { "${it.name}||${it.url}" }.toSet()).apply()
+                                            if (activeBridgeName == b.name) {
+                                                activeBridgeName = ""
+                                                prefs.edit().remove("active_bridge_v3").apply()
+                                            }
+                                        }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF4D6D))
+                                        }
+                                    }
+                                }
+
+                                Divider(color = Color.White.copy(alpha = 0.1f))
+                                OutlinedTextField(
+                                    value = inputM3u,
+                                    onValueChange = { inputM3u = it },
+                                    placeholder = { Text("Live TV .m3u URL", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        prefs.edit().putString("m3u_url", inputM3u.trim()).apply()
+                                        savedPlaylistUrl = inputM3u.trim()
+                                    }, colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)) {
+                                        Text("Load M3U")
+                                    }
+                                    if (savedPlaylistUrl.isNotBlank()) {
+                                        OutlinedButton(onClick = {
+                                            prefs.edit().remove("m3u_url").apply()
+                                            savedPlaylistUrl = ""
+                                            inputM3u = ""
+                                            customLiveChannels = emptyList()
+                                        }) { Text("Clear", color = Color.Red) }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { showSettings = false }) { Text("Done", color = currentTheme.accent) }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsFolderHeader(title: String, isExpanded: Boolean, accent: Color, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(title, color = accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+        Icon(
+            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = null,
+            tint = accent
+        )
+    }
+}
+
+@Composable
+fun NetStarHomeScreen(
+    theme: AppTheme,
+    systemLanguage: String,
+    filterLanguage: String,
+    activeBridgeLabel: String,
+    useDoh: Boolean,
+    onToggleDoh: () -> Unit,
+    onOpenVpn: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenBridgePicker: () -> Unit,
+    onOpenSettings: () -> Unit,
+    catalogNames: List<String>,
+    allOriginalItems: List<MediaContent>,
+    favoriteTitles: Set<String>,
+    onToggleFavorite: (String) -> Unit,
+    isLoading: Boolean,
+    onPlay: (MediaContent) -> Unit
+) {
+    val context = LocalContext.current
+    // Default app open aanadhum Movies load aagum (Netflix style)
+    var selectedTab by remember { mutableStateOf("Movies") }
+    var selectedCatalog by remember { mutableStateOf("All") }
+    var searchQuery by remember { mutableStateOf("") }
+    var downloadedList by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
+
+    LaunchedEffect(selectedTab) {
+        selectedCatalog = "All"
+        if (selectedTab == "Downloads") downloadedList = getDownloadedVideos(context)
+    }
+
+    val filteredList = when (selectedTab) {
+        "Downloads" -> downloadedList
+        "Favorite" -> allOriginalItems.filter { favoriteTitles.contains(it.title) }
+        "Search" -> allOriginalItems.filter { searchQuery.isNotBlank() && it.title.contains(searchQuery, ignoreCase = true) }
+        else -> allOriginalItems.filter { item ->
+            val matchesTab = item.category == selectedTab
+            val matchesCat = selectedCatalog == "All" || item.catalogName == selectedCatalog
+            val matchesLang = filterLanguage == "All" || item.language == "All" || item.language == filterLanguage
+            matchesTab && matchesCat && matchesLang
+        }
+    }
+
+    Scaffold(
+        containerColor = theme.bg,
+        bottomBar = {
+            NavigationBar(containerColor = theme.card) {
+                val navItems = listOf(
+                    Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
+                    Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
+                    Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
+                    Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
+                    Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
+                )
+                navItems.forEach { (id, icon, label) ->
+                    NavigationBarItem(
+                        selected = selectedTab == id,
+                        onClick = { selectedTab = id },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label, fontSize = 10.sp, maxLines = 1) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = theme.accent,
+                            selectedTextColor = theme.accent,
+                            unselectedIconColor = Color.Gray,
+                            unselectedTextColor = Color.Gray,
+                            indicatorColor = theme.accent.copy(alpha = 0.15f)
+                        )
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.netstar_logo),
+                    contentDescription = "Logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, theme.accent, RoundedCornerShape(8.dp))
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    IconButton(
+                        onClick = onOpenVpn,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
+                    ) {
+                        Icon(Icons.Default.VpnKey, contentDescription = "VPN", tint = theme.accent, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Button(
+                        onClick = { onToggleDoh() },
+                        colors = ButtonDefaults.buttonColors(containerColor = if (useDoh) Color(0xFF059669) else theme.card),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text(if (useDoh) "DoH ON" else "DoH", color = Color.White, fontSize = 10.sp)
+                    }
+                    Button(
+                        onClick = onOpenBridgePicker,
+                        colors = ButtonDefaults.buttonColors(containerColor = theme.card),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(34.dp).border(1.dp, theme.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    ) {
+                        Text(activeBridgeLabel.take(8), color = Color.White, fontSize = 10.sp, maxLines = 1)
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            if (selectedTab == "Search") {
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search Live TV, Movies...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = theme.accent) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+
+            if (catalogNames.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    (listOf("All") + catalogNames).forEach { cat ->
+                        FilterChip(
+                            selected = selectedCatalog == cat,
+                            onClick = { selectedCatalog = cat },
+                            label = { Text(cat, fontSize = 11.sp, maxLines = 1) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (isLoading && selectedTab != "Downloads") {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = theme.accent)
+                }
+            } else if (filteredList.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (selectedTab == "Search" && searchQuery.isBlank()) "Type movie or channel name..." else "No items found.",
+                        color = Color.Gray,
+                        fontSize = 13.sp
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 148.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filteredList) { item ->
+                        MediaCard(
+                            item = item,
+                            theme = theme,
+                            isFav = favoriteTitles.contains(item.title),
+                            onToggleFav = { onToggleFavorite(item.title) },
+                            onClick = { onPlay(item) },
+                            onDownload = { downloadVideo(context, item) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MediaCard(
+    item: MediaContent,
+    theme: AppTheme,
+    isFav: Boolean,
+    onToggleFav: () -> Unit,
+    onClick: () -> Unit,
+    onDownload: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(theme.card)
+            .border(if (isFocused) 2.dp else 1.dp, if (isFocused) theme.accent else Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .clickable { onClick() }
+            .padding(8.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg)) {
+            if (!item.iconUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = item.iconUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = theme.accent, modifier = Modifier.size(34.dp).align(Alignment.Center))
+            }
+            IconButton(
+                onClick = onToggleFav,
+                modifier = Modifier.align(Alignment.TopEnd).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+            ) {
+                Icon(
+                    imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Fav",
+                    tint = if (isFav) theme.accent else Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                Text(item.info, color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1)
+            }
+            if (item.category == "Movies" && item.streamUrl.isNotBlank()) {
+                IconButton(onClick = onDownload, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Default.Download, contentDescription = "Download", tint = theme.accent, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val availableSources = remember(media) {
+        if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl))
+    }
+    var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
+    val activeSource = availableSources.find { it.url == currentSourceUrl } ?: availableSources.first()
+    var resizeMode by remember { mutableStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var showSourcesDialog by remember { mutableStateOf(false) }
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showAudioDialog by remember { mutableStateOf(false) }
+    var qualityTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride?>>>(emptyList()) }
+    var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
+    var statusText by remember { mutableStateOf("Live TV (ExoPlayer)...") }
+
+    var showControls by remember { mutableStateOf(true) }
+    var isPlayingState by remember { mutableStateOf(true) }
+    val focusRequester = remember { FocusRequester() }
+
+    val exoPlayer = remember(currentSourceUrl) {
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent(activeSource.headers["User-Agent"] ?: "Mozilla/5.0")
+            .apply { if (activeSource.headers.isNotEmpty()) setDefaultRequestProperties(activeSource.headers) }
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(8))
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15000, 50000, 2500, 5000).build())
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(currentSourceUrl))
+                prepare()
+                playWhenReady = true
+            }
+    }
+
+    LaunchedEffect(showControls, isPlayingState) {
+        if (showControls && isPlayingState) {
+            delay(4000)
+            showControls = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                statusText = when (playbackState) {
+                    Player.STATE_BUFFERING -> "Buffering..."
+                    Player.STATE_READY -> ""
+                    Player.STATE_ENDED -> "Reconnecting..."
+                    else -> ""
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                }
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                statusText = "Stream error (${error.errorCodeName})"
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose { exoPlayer.removeListener(listener); exoPlayer.release() }
+    }
+
+    fun togglePlayPause() {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+            isPlayingState = false
+        } else {
+            exoPlayer.play()
+            isPlayingState = true
+        }
+        showControls = true
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown &&
+                    (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
+                ) {
+                    togglePlayPause()
+                    true
+                } else false
+            }
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {
+                togglePlayPause()
+            }
+    ) {
+        AndroidView(
+            factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; this.resizeMode = resizeMode } },
+            update = { it.resizeMode = resizeMode },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (statusText.isNotEmpty()) {
+            Text(
+                statusText,
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.65f)).padding(10.dp)
+            )
+        }
+
+        if (showControls) {
+            // Top Bar: ONLY Back + Video Name
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            // Bottom Bar: Sources, Quality, Audio, Zoom/Fit, External
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.65f)).padding(8.dp).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(onClick = { showSourcesDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Sources", fontSize = 11.sp) }
+                Button(onClick = {
+                    val list = mutableListOf<Pair<String, TrackSelectionOverride?>>("Auto" to null)
+                    for (group in exoPlayer.currentTracks.groups) {
+                        if (group.type == C.TRACK_TYPE_VIDEO) {
+                            for (i in 0 until group.length) {
+                                val h = group.getTrackFormat(i).height
+                                val label = if (h > 0) "${h}p" else "Track ${i + 1}"
+                                list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                            }
+                        }
+                    }
+                    qualityTracks = list.distinctBy { it.first }
+                    showQualityDialog = true
+                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Quality", fontSize = 11.sp) }
+                Button(onClick = {
+                    val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
+                    for (group in exoPlayer.currentTracks.groups) {
+                        if (group.type == C.TRACK_TYPE_AUDIO) {
+                            for (i in 0 until group.length) {
+                                val f = group.getTrackFormat(i)
+                                list.add((f.label ?: f.language ?: "Audio ${list.size + 1}") to TrackSelectionOverride(group.mediaTrackGroup, i))
+                            }
+                        }
+                    }
+                    audioTracks = list
+                    showAudioDialog = true
+                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Audio", fontSize = 11.sp) }
+                Button(onClick = {
+                    resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Zoom/Fit", fontSize = 11.sp) }
+                Button(onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("External", fontSize = 11.sp) }
+            }
+        }
+
+        if (showSourcesDialog) {
+            AlertDialog(
+                onDismissRequest = { showSourcesDialog = false },
+                containerColor = theme.card,
+                title = { Text("Select Source", color = Color.White) },
+                text = {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        availableSources.forEach { src ->
+                            TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false }, modifier = Modifier.fillMaxWidth()) {
+                                Text(src.name, color = if (src.url == currentSourceUrl) theme.accent else Color.White)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showSourcesDialog = false }) { Text("Close", color = theme.accent) } }
+            )
+        }
+        if (showQualityDialog) {
+            AlertDialog(
+                onDismissRequest = { showQualityDialog = false },
+                containerColor = theme.card,
+                title = { Text("Video Quality", color = Color.White) },
+                text = {
+                    Column {
+                        qualityTracks.forEach { (label, override) ->
+                            TextButton(onClick = {
+                                val b = exoPlayer.trackSelectionParameters.buildUpon()
+                                if (override == null) b.clearOverridesOfType(C.TRACK_TYPE_VIDEO) else b.setOverrideForType(override)
+                                exoPlayer.trackSelectionParameters = b.build()
+                                showQualityDialog = false
+                            }, modifier = Modifier.fillMaxWidth()) { Text(label, color = theme.accent) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showQualityDialog = false }) { Text("Close", color = theme.accent) } }
+            )
+        }
+        if (showAudioDialog) {
+            AlertDialog(
+                onDismissRequest = { showAudioDialog = false },
+                containerColor = theme.card,
+                title = { Text("Audio Track", color = Color.White) },
+                text = {
+                    Column {
+                        if (audioTracks.isEmpty()) Text("No extra audio tracks.", color = Color.Gray)
+                        else audioTracks.forEach { (label, override) ->
+                            TextButton(onClick = {
+                                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon().setOverrideForType(override).build()
+                                showAudioDialog = false
+                            }, modifier = Modifier.fillMaxWidth()) { Text(label, color = theme.accent) }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showAudioDialog = false }) { Text("Close", color = theme.accent) } }
+            )
+        }
+    }
+}
+
+@Composable
+fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val availableSources = remember(media) {
+        if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl))
+    }
+    var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
+    val activeSource = availableSources.find { it.url == currentSourceUrl } ?: availableSources.first()
+    var useHw by remember { mutableStateOf(true) }
+    var statusText by remember { mutableStateOf("Movies (LibVLC)...") }
+    var scaleMode by remember { mutableStateOf(VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) }
+    var showSourcesDialog by remember { mutableStateOf(false) }
+    var showAudioDialog by remember { mutableStateOf(false) }
+    var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
+
+    var showControls by remember { mutableStateOf(true) }
+    var isPlayingState by remember { mutableStateOf(true) }
+    val focusRequester = remember { FocusRequester() }
+
+    val libVlc = remember { LibVLC(context, arrayListOf("--network-caching=2000", "--http-reconnect", "--avcodec-fast")) }
+    val vlcPlayer = remember(libVlc) { VlcMediaPlayer(libVlc) }
+
+    LaunchedEffect(currentSourceUrl, useHw) {
+        val m = Media(libVlc, Uri.parse(currentSourceUrl)).apply {
+            setHWDecoderEnabled(useHw, false)
+            addOption(":http-user-agent=${activeSource.headers["User-Agent"] ?: "Mozilla/5.0"}")
+            activeSource.headers["Referer"]?.let { if (it.isNotBlank()) addOption(":http-referrer=$it") }
+        }
+        vlcPlayer.media = m
+        m.release()
+        vlcPlayer.videoScale = scaleMode
+        vlcPlayer.play()
+        isPlayingState = true
+    }
+
+    LaunchedEffect(showControls, isPlayingState) {
+        if (showControls && isPlayingState) {
+            delay(4000)
+            showControls = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        focusRequester.requestFocus()
+    }
+
+    DisposableEffect(vlcPlayer) {
+        vlcPlayer.setEventListener { event ->
+            when (event.type) {
+                VlcMediaPlayer.Event.Playing -> statusText = ""
+                VlcMediaPlayer.Event.Buffering -> statusText = if (event.buffering < 100f) "Buffering ${event.buffering.toInt()}%..." else ""
+                VlcMediaPlayer.Event.EncounteredError -> statusText = "Error! Try SW or External."
+            }
+        }
+        onDispose {
+            vlcPlayer.setEventListener(null)
+            vlcPlayer.stop()
+            vlcPlayer.detachViews()
+            vlcPlayer.release()
+            libVlc.release()
+        }
+    }
+
+    fun togglePlayPause() {
+        if (vlcPlayer.isPlaying) {
+            vlcPlayer.pause()
+            isPlayingState = false
+        } else {
+            vlcPlayer.play()
+            isPlayingState = true
+        }
+        showControls = true
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown &&
+                    (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
+                ) {
+                    togglePlayPause()
+                    true
+                } else false
+            }
+            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {
+                togglePlayPause()
+            }
+    ) {
+        AndroidView(
+            factory = { ctx -> VLCVideoLayout(ctx).also { vlcPlayer.attachViews(it, null, false, false) } },
+            update = { vlcPlayer.videoScale = scaleMode },
+            modifier = Modifier.fillMaxSize()
+        )
+        if (statusText.isNotEmpty()) {
+            Text(
+                statusText,
+                color = Color.White,
+                fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(8.dp)).background(Color.Black.copy(alpha = 0.65f)).padding(10.dp)
+            )
+        }
+
+        if (showControls) {
+            // Top Bar: ONLY Back + Video Name
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
+                Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            // Bottom Bar: Sources, HW/SW, Audio, Zoom/Fit, External
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.65f)).padding(8.dp).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(onClick = { showSourcesDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Sources", fontSize = 11.sp) }
+                Button(onClick = { useHw = !useHw }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text(if (useHw) "HW" else "SW", fontSize = 11.sp) }
+                Button(onClick = {
+                    audioTracks = vlcPlayer.audioTracks?.mapNotNull { t -> if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null } ?: emptyList()
+                    showAudioDialog = true
+                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Audio", fontSize = 11.sp) }
+                Button(onClick = {
+                    scaleMode = if (scaleMode == VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) VlcMediaPlayer.ScaleType.SURFACE_FILL else VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                    vlcPlayer.videoScale = scaleMode
+                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Zoom/Fit", fontSize = 11.sp) }
+                Button(onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("External", fontSize = 11.sp) }
+            }
+        }
+
+        if (showSourcesDialog) {
+            AlertDialog(
+                onDismissRequest = { showSourcesDialog = false },
+                containerColor = theme.card,
+                title = { Text("Select Source", color = Color.White) },
+                text = {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        availableSources.forEach { src ->
+                            TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false }, modifier = Modifier.fillMaxWidth()) {
+                                Text(src.name, color = if (src.url == currentSourceUrl) theme.accent else Color.White)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showSourcesDialog = false }) { Text("Close", color = theme.accent) } }
+            )
+        }
+        if (showAudioDialog) {
+            AlertDialog(
+                onDismissRequest = { showAudioDialog = false },
+                containerColor = theme.card,
+                title = { Text("Audio Track", color = Color.White) },
+                text = {
+                    Column {
+                        if (audioTracks.isEmpty()) Text("No extra audio tracks.", color = Color.Gray)
+                        else audioTracks.forEach { (id, name) ->
+                            TextButton(onClick = { vlcPlayer.audioTrack = id; showAudioDialog = false }, modifier = Modifier.fillMaxWidth()) {
+                                Text(name, color = theme.accent)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showAudioDialog = false }) { Text("Close", color = theme.accent) } }
+            )
+        }
+    }
+}
