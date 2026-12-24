@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -98,12 +99,12 @@ data class StreamSource(
     val name: String,
     val url: String,
     val headers: Map<String, String> = emptyMap(),
-    val clearKey: String? = null // format: "keyIdHex:keyHex"
+    val clearKey: String? = null
 )
 
 data class MediaContent(
     val title: String,
-    val category: String, // "Live TV", "Movies", "Downloads"
+    val category: String,
     val catalogName: String = "General",
     val language: String = "All",
     val info: String,
@@ -449,6 +450,31 @@ fun getDownloadedVideos(context: Context): List<MediaContent> {
 }
 
 @Composable
+fun TvFocusButton(
+    text: String,
+    theme: AppTheme,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    Button(
+        onClick = onClick,
+        modifier = modifier.onFocusChanged { isFocused = it.isFocused },
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isFocused) theme.accent.copy(alpha = 0.35f) else theme.card
+        ),
+        border = if (isFocused) BorderStroke(2.dp, theme.accent) else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+    ) {
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+@Composable
 fun SplashVideoScreen(onFinished: () -> Unit) {
     val context = LocalContext.current
     val rawResId = remember {
@@ -518,7 +544,6 @@ fun NetStarApp() {
     var filterLanguage by remember { mutableStateOf(prefs.getString("filter_lang", "All") ?: "All") }
     var playerMode by remember { mutableStateOf(prefs.getString("player_mode", "AUTO") ?: "AUTO") }
 
-    // Default free Indian Live TV M3U playlist
     var savedPlaylistUrl by remember {
         mutableStateOf(
             prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/countries/in.m3u")
@@ -526,7 +551,6 @@ fun NetStarApp() {
         )
     }
 
-    // Default Cinemeta Movies catalog (additional stream bridges can be added manually in Settings)
     var savedBridges by remember {
         val saved = prefs.getStringSet("bridges_v4", null)
         val initial = if (saved == null) {
@@ -557,7 +581,6 @@ fun NetStarApp() {
     var refreshTrigger by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
-    // Netflix-style auto-load & auto-reload on launch
     LaunchedEffect(showSplash, activeBridgeName, savedBridges, savedPlaylistUrl, useDoh, refreshTrigger) {
         if (showSplash) return@LaunchedEffect
         isLoading = true
@@ -1280,6 +1303,7 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
     var showControls by remember { mutableStateOf(true) }
     var isPlayingState by remember { mutableStateOf(true) }
     val focusRequester = remember { FocusRequester() }
+    val sourcesBtnFocus = remember { FocusRequester() }
 
     val exoPlayer = remember(currentSourceUrl, activeSource.clearKey) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
@@ -1318,15 +1342,20 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
             }
     }
 
+    LaunchedEffect(showControls) {
+        if (showControls) {
+            delay(100)
+            try { sourcesBtnFocus.requestFocus() } catch (_: Exception) {}
+        } else {
+            try { focusRequester.requestFocus() } catch (_: Exception) {}
+        }
+    }
+
     LaunchedEffect(showControls, isPlayingState) {
         if (showControls && isPlayingState) {
             delay(4000)
             showControls = false
         }
-    }
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
     }
 
     DisposableEffect(exoPlayer) {
@@ -1370,7 +1399,7 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown &&
+                if (keyEvent.type == KeyEventType.KeyDown && !showControls &&
                     (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
                 ) {
                     togglePlayPause()
@@ -1409,38 +1438,59 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(onClick = { showSourcesDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Sources", fontSize = 11.sp) }
-                Button(onClick = {
-                    val list = mutableListOf<Pair<String, TrackSelectionOverride?>>("Auto" to null)
-                    for (group in exoPlayer.currentTracks.groups) {
-                        if (group.type == C.TRACK_TYPE_VIDEO) {
-                            for (i in 0 until group.length) {
-                                val h = group.getTrackFormat(i).height
-                                val label = if (h > 0) "${h}p" else "Track ${i + 1}"
-                                list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                TvFocusButton(
+                    text = "Sources",
+                    theme = theme,
+                    modifier = Modifier.focusRequester(sourcesBtnFocus),
+                    onClick = { showSourcesDialog = true }
+                )
+                TvFocusButton(
+                    text = "Quality",
+                    theme = theme,
+                    onClick = {
+                        val list = mutableListOf<Pair<String, TrackSelectionOverride?>>("Auto" to null)
+                        for (group in exoPlayer.currentTracks.groups) {
+                            if (group.type == C.TRACK_TYPE_VIDEO) {
+                                for (i in 0 until group.length) {
+                                    val h = group.getTrackFormat(i).height
+                                    val label = if (h > 0) "${h}p" else "Track ${i + 1}"
+                                    list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                                }
                             }
                         }
+                        qualityTracks = list.distinctBy { it.first }
+                        showQualityDialog = true
                     }
-                    qualityTracks = list.distinctBy { it.first }
-                    showQualityDialog = true
-                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Quality", fontSize = 11.sp) }
-                Button(onClick = {
-                    val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
-                    for (group in exoPlayer.currentTracks.groups) {
-                        if (group.type == C.TRACK_TYPE_AUDIO) {
-                            for (i in 0 until group.length) {
-                                val f = group.getTrackFormat(i)
-                                list.add((f.label ?: f.language ?: "Audio ${list.size + 1}") to TrackSelectionOverride(group.mediaTrackGroup, i))
+                )
+                TvFocusButton(
+                    text = "Audio",
+                    theme = theme,
+                    onClick = {
+                        val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
+                        for (group in exoPlayer.currentTracks.groups) {
+                            if (group.type == C.TRACK_TYPE_AUDIO) {
+                                for (i in 0 until group.length) {
+                                    val f = group.getTrackFormat(i)
+                                    list.add((f.label ?: f.language ?: "Audio ${list.size + 1}") to TrackSelectionOverride(group.mediaTrackGroup, i))
+                                }
                             }
                         }
+                        audioTracks = list
+                        showAudioDialog = true
                     }
-                    audioTracks = list
-                    showAudioDialog = true
-                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Audio", fontSize = 11.sp) }
-                Button(onClick = {
-                    resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Zoom/Fit", fontSize = 11.sp) }
-                Button(onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("External", fontSize = 11.sp) }
+                )
+                TvFocusButton(
+                    text = "Zoom/Fit",
+                    theme = theme,
+                    onClick = {
+                        resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                )
+                TvFocusButton(
+                    text = "External",
+                    theme = theme,
+                    onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }
+                )
             }
         }
 
@@ -1521,6 +1571,7 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
     var showControls by remember { mutableStateOf(true) }
     var isPlayingState by remember { mutableStateOf(true) }
     val focusRequester = remember { FocusRequester() }
+    val sourcesBtnFocus = remember { FocusRequester() }
 
     val libVlc = remember { LibVLC(context, arrayListOf("--network-caching=2000", "--http-reconnect", "--avcodec-fast")) }
     val vlcPlayer = remember(libVlc) { VlcMediaPlayer(libVlc) }
@@ -1538,15 +1589,20 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
         isPlayingState = true
     }
 
+    LaunchedEffect(showControls) {
+        if (showControls) {
+            delay(100)
+            try { sourcesBtnFocus.requestFocus() } catch (_: Exception) {}
+        } else {
+            try { focusRequester.requestFocus() } catch (_: Exception) {}
+        }
+    }
+
     LaunchedEffect(showControls, isPlayingState) {
         if (showControls && isPlayingState) {
             delay(4000)
             showControls = false
         }
-    }
-
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
     }
 
     DisposableEffect(vlcPlayer) {
@@ -1584,7 +1640,7 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown &&
+                if (keyEvent.type == KeyEventType.KeyDown && !showControls &&
                     (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
                 ) {
                     togglePlayPause()
@@ -1623,17 +1679,38 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(onClick = { showSourcesDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Sources", fontSize = 11.sp) }
-                Button(onClick = { useHw = !useHw }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text(if (useHw) "HW" else "SW", fontSize = 11.sp) }
-                Button(onClick = {
-                    audioTracks = vlcPlayer.audioTracks?.mapNotNull { t -> if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null } ?: emptyList()
-                    showAudioDialog = true
-                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Audio", fontSize = 11.sp) }
-                Button(onClick = {
-                    scaleMode = if (scaleMode == VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) VlcMediaPlayer.ScaleType.SURFACE_FILL else VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-                    vlcPlayer.videoScale = scaleMode
-                }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("Zoom/Fit", fontSize = 11.sp) }
-                Button(onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }, colors = ButtonDefaults.buttonColors(containerColor = theme.card)) { Text("External", fontSize = 11.sp) }
+                TvFocusButton(
+                    text = "Sources",
+                    theme = theme,
+                    modifier = Modifier.focusRequester(sourcesBtnFocus),
+                    onClick = { showSourcesDialog = true }
+                )
+                TvFocusButton(
+                    text = if (useHw) "HW" else "SW",
+                    theme = theme,
+                    onClick = { useHw = !useHw }
+                )
+                TvFocusButton(
+                    text = "Audio",
+                    theme = theme,
+                    onClick = {
+                        audioTracks = vlcPlayer.audioTracks?.mapNotNull { t -> if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null } ?: emptyList()
+                        showAudioDialog = true
+                    }
+                )
+                TvFocusButton(
+                    text = "Zoom/Fit",
+                    theme = theme,
+                    onClick = {
+                        scaleMode = if (scaleMode == VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) VlcMediaPlayer.ScaleType.SURFACE_FILL else VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                        vlcPlayer.videoScale = scaleMode
+                    }
+                )
+                TvFocusButton(
+                    text = "External",
+                    theme = theme,
+                    onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }
+                )
             }
         }
 
