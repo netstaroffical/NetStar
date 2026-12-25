@@ -1,8 +1,11 @@
 package com.netstar.app
 
 import android.app.DownloadManager
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -22,8 +25,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -82,17 +86,24 @@ import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.net.InetAddress
 
+fun isTvDevice(context: Context): Boolean {
+    val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val hasLeanback = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    return isTvMode || hasLeanback
+}
+
 enum class AppTheme(val label: String, val accent: Color, val bg: Color, val card: Color) {
+    OLED_DARK("Dark Mode", Color(0xFFFF2E7A), Color(0xFF000000), Color(0xFF121216)),
     MAROON_PINK("Maroon Pink", Color(0xFFFF2E7A), Color(0xFF0A0407), Color(0xFF1F0C14)),
-    OCEAN_BLUE("Ocean Blue", Color(0xFF38BDF8), Color(0xFF0B0F19), Color(0xFF1E293B)),
-    EMERALD("Emerald", Color(0xFF10B981), Color(0xFF07110E), Color(0xFF112620)),
-    ROYAL_PURPLE("Purple", Color(0xFFA855F7), Color(0xFF0D0814), Color(0xFF1F142E)),
-    CRIMSON("Crimson", Color(0xFFEF4444), Color(0xFF120606), Color(0xFF261010)),
-    SUNSET("Sunset", Color(0xFFF97316), Color(0xFF140B06), Color(0xFF2B180E)),
-    CYBER_CYAN("Cyber Cyan", Color(0xFF06B6D4), Color(0xFF061114), Color(0xFF0E242B)),
-    GOLD("Gold Amber", Color(0xFFF59E0B), Color(0xFF141005), Color(0xFF29210B)),
-    TEAL("Deep Teal", Color(0xFF14B8A6), Color(0xFF051210), Color(0xFF0D2622)),
-    ROSE("Soft Rose", Color(0xFFF43F5E), Color(0xFF14070B), Color(0xFF2B1018))
+    OCEAN_BLUE("Ocean Blue", Color(0xFF38BDF8), Color(0xFF06090F), Color(0xFF121A26)),
+    EMERALD("Emerald", Color(0xFF10B981), Color(0xFF040A08), Color(0xFF0E1C18)),
+    ROYAL_PURPLE("Purple", Color(0xFFA855F7), Color(0xFF08050D), Color(0xFF181024)),
+    CRIMSON("Crimson", Color(0xFFEF4444), Color(0xFF0D0404), Color(0xFF1F0B0B)),
+    SUNSET("Sunset", Color(0xFFF97316), Color(0xFF0F0703), Color(0xFF21120A)),
+    CYBER_CYAN("Cyber Cyan", Color(0xFF06B6D4), Color(0xFF030B0D), Color(0xFF0B1C21)),
+    GOLD("Gold Amber", Color(0xFFF59E0B), Color(0xFF0D0A03), Color(0xFF1F1908)),
+    TEAL("Deep Teal", Color(0xFF14B8A6), Color(0xFF030D0B), Color(0xFF0A1F1C))
 }
 
 data class StreamSource(
@@ -461,7 +472,7 @@ fun TvFocusButton(
         onClick = onClick,
         modifier = modifier.onFocusChanged { isFocused = it.isFocused },
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (isFocused) theme.accent.copy(alpha = 0.35f) else theme.card
+            containerColor = if (isFocused) theme.accent.copy(alpha = 0.4f) else theme.card
         ),
         border = if (isFocused) BorderStroke(2.dp, theme.accent) else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
     ) {
@@ -475,7 +486,7 @@ fun TvFocusButton(
 }
 
 @Composable
-fun SplashVideoScreen(onFinished: () -> Unit) {
+fun SplashVideoScreen(isTv: Boolean, onFinished: () -> Unit) {
     val context = LocalContext.current
     val rawResId = remember {
         context.resources.getIdentifier("splash_video", "raw", context.packageName)
@@ -517,7 +528,8 @@ fun SplashVideoScreen(onFinished: () -> Unit) {
                 PlayerView(ctx).apply {
                     player = splashPlayer
                     useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    // TV-la FIT (full frame, no phone-style crop); Phone-la ZOOM
+                    resizeMode = if (isTv) AspectRatioFrameLayout.RESIZE_MODE_FIT else AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
             },
             modifier = Modifier.fillMaxSize()
@@ -534,11 +546,17 @@ fun SplashVideoScreen(onFinished: () -> Unit) {
 @Composable
 fun NetStarApp() {
     val context = LocalContext.current
+    val isTv = remember { isTvDevice(context) }
     val prefs = remember { context.getSharedPreferences("netstar_prefs", Context.MODE_PRIVATE) }
 
     var showSplash by remember { mutableStateOf(true) }
-    var currentThemeName by remember { mutableStateOf(prefs.getString("theme", AppTheme.MAROON_PINK.name) ?: AppTheme.MAROON_PINK.name) }
-    val currentTheme = AppTheme.values().find { it.name == currentThemeName } ?: AppTheme.MAROON_PINK
+    var currentThemeName by remember {
+        mutableStateOf(
+            prefs.getString("theme", if (isTv) AppTheme.OLED_DARK.name else AppTheme.MAROON_PINK.name)
+                ?: AppTheme.OLED_DARK.name
+        )
+    }
+    val currentTheme = AppTheme.values().find { it.name == currentThemeName } ?: AppTheme.OLED_DARK
 
     var systemLanguage by remember { mutableStateOf(prefs.getString("sys_lang", "English") ?: "English") }
     var filterLanguage by remember { mutableStateOf(prefs.getString("filter_lang", "All") ?: "All") }
@@ -569,6 +587,14 @@ fun NetStarApp() {
     var favoriteTitles by remember {
         mutableStateOf(prefs.getStringSet("favorites", emptySet()) ?: emptySet())
     }
+
+    // Preserved Home State (Back vandha meendum mela pogaadhu!)
+    var selectedTab by remember { mutableStateOf(if (isTv) "Live TV" else "Movies") }
+    var selectedCatalog by remember { mutableStateOf("All") }
+    var searchQuery by remember { mutableStateOf("") }
+    val gridState = remember { LazyGridState() }
+    var lastFocusedIndex by remember { mutableStateOf(-1) }
+    var returningFromPlayer by remember { mutableStateOf(false) }
 
     var selectedMedia by remember { mutableStateOf<MediaContent?>(null) }
     var useDoh by remember { mutableStateOf(false) }
@@ -607,26 +633,36 @@ fun NetStarApp() {
     }
 
     if (showSplash) {
-        SplashVideoScreen(onFinished = { showSplash = false })
+        SplashVideoScreen(isTv = isTv, onFinished = { showSplash = false })
         return
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = currentTheme.accent, background = currentTheme.bg, surface = currentTheme.card)) {
         Surface(modifier = Modifier.fillMaxSize(), color = currentTheme.bg) {
             if (selectedMedia != null) {
-                BackHandler { selectedMedia = null }
+                BackHandler {
+                    returningFromPlayer = true
+                    selectedMedia = null
+                }
                 val m = selectedMedia!!
                 val useLibVlc = when (playerMode) {
                     "LIBVLC" -> true
                     else -> m.category != "Live TV" && !m.streamUrl.contains(".mpd", true)
                 }
                 if (useLibVlc) {
-                    NetStarLibVlcPlayerScreen(media = m, theme = currentTheme, onBack = { selectedMedia = null })
+                    NetStarLibVlcPlayerScreen(media = m, theme = currentTheme, onBack = {
+                        returningFromPlayer = true
+                        selectedMedia = null
+                    })
                 } else {
-                    NetStarExoPlayerScreen(media = m, theme = currentTheme, onBack = { selectedMedia = null })
+                    NetStarExoPlayerScreen(media = m, theme = currentTheme, onBack = {
+                        returningFromPlayer = true
+                        selectedMedia = null
+                    })
                 }
             } else {
                 NetStarHomeScreen(
+                    isTv = isTv,
                     theme = currentTheme,
                     systemLanguage = systemLanguage,
                     filterLanguage = filterLanguage,
@@ -648,8 +684,23 @@ fun NetStarApp() {
                         favoriteTitles = updated
                         prefs.edit().putStringSet("favorites", updated).apply()
                     },
+                    selectedTab = selectedTab,
+                    onSelectTab = {
+                        selectedTab = it
+                        selectedCatalog = "All"
+                        lastFocusedIndex = -1
+                    },
+                    selectedCatalog = selectedCatalog,
+                    onSelectCatalog = { selectedCatalog = it },
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    gridState = gridState,
+                    lastFocusedIndex = lastFocusedIndex,
+                    returningFromPlayer = returningFromPlayer,
+                    onConsumeReturn = { returningFromPlayer = false },
                     isLoading = isLoading,
-                    onPlay = { item ->
+                    onPlay = { item, index ->
+                        lastFocusedIndex = index
                         if (item.streamUrl.isNotBlank()) {
                             if (playerMode == "EXTERNAL") {
                                 openInExternalPlayer(context, item.streamUrl, item.title)
@@ -761,7 +812,7 @@ fun NetStarApp() {
                             modifier = Modifier.verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SettingsFolderHeader("1. Themes (10 Colors)", expandedFolder == "Themes", currentTheme.accent) {
+                            SettingsFolderHeader("1. Themes (Dark Mode + 9 Colors)", expandedFolder == "Themes", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Themes") "" else "Themes"
                             }
                             if (expandedFolder == "Themes") {
@@ -775,10 +826,10 @@ fun NetStarApp() {
                                                 modifier = Modifier
                                                     .size(34.dp)
                                                     .clip(CircleShape)
-                                                    .background(t.accent)
+                                                    .background(t.bg)
                                                     .border(
-                                                        width = if (t == currentTheme) 3.dp else 1.dp,
-                                                        color = Color.White,
+                                                        width = if (t == currentTheme) 3.dp else 2.dp,
+                                                        color = if (t == currentTheme) t.accent else Color.Gray,
                                                         shape = CircleShape
                                                     )
                                                     .clickable {
@@ -1033,6 +1084,7 @@ fun SettingsFolderHeader(title: String, isExpanded: Boolean, accent: Color, onCl
 
 @Composable
 fun NetStarHomeScreen(
+    isTv: Boolean,
     theme: AppTheme,
     systemLanguage: String,
     filterLanguage: String,
@@ -1047,17 +1099,24 @@ fun NetStarHomeScreen(
     allOriginalItems: List<MediaContent>,
     favoriteTitles: Set<String>,
     onToggleFavorite: (String) -> Unit,
+    selectedTab: String,
+    onSelectTab: (String) -> Unit,
+    selectedCatalog: String,
+    onSelectCatalog: (String) -> Unit,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    gridState: LazyGridState,
+    lastFocusedIndex: Int,
+    returningFromPlayer: Boolean,
+    onConsumeReturn: () -> Unit,
     isLoading: Boolean,
-    onPlay: (MediaContent) -> Unit
+    onPlay: (MediaContent, Int) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedTab by remember { mutableStateOf("Movies") }
-    var selectedCatalog by remember { mutableStateOf("All") }
-    var searchQuery by remember { mutableStateOf("") }
     var downloadedList by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
+    val restoreFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(selectedTab) {
-        selectedCatalog = "All"
         if (selectedTab == "Downloads") downloadedList = getDownloadedVideos(context)
     }
 
@@ -1073,51 +1132,51 @@ fun NetStarHomeScreen(
         }
     }
 
-    Scaffold(
-        containerColor = theme.bg,
-        bottomBar = {
-            NavigationBar(containerColor = theme.card) {
-                val navItems = listOf(
-                    Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
-                    Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
-                    Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
-                    Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
-                    Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
-                )
-                navItems.forEach { (id, icon, label) ->
-                    NavigationBarItem(
-                        selected = selectedTab == id,
-                        onClick = { selectedTab = id },
-                        icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label, fontSize = 10.sp, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = theme.accent,
-                            selectedTextColor = theme.accent,
-                            unselectedIconColor = Color.Gray,
-                            unselectedTextColor = Color.Gray,
-                            indicatorColor = theme.accent.copy(alpha = 0.15f)
-                        )
-                    )
-                }
-            }
+    // Back vandha udane adhe channel/movie position & focus restore pannum!
+    LaunchedEffect(returningFromPlayer, filteredList.size) {
+        if (returningFromPlayer && lastFocusedIndex in filteredList.indices) {
+            gridState.scrollToItem(lastFocusedIndex)
+            delay(120)
+            try { restoreFocusRequester.requestFocus() } catch (_: Exception) {}
+            onConsumeReturn()
         }
-    ) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding).padding(12.dp)) {
+    }
+
+    val navItems = listOf(
+        Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
+        Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
+        Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
+        Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
+        Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
+    )
+
+    val mainContent: @Composable (Modifier) -> Unit = { mod ->
+        Column(modifier = mod.fillMaxSize().padding(if (isTv) 16.dp else 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.netstar_logo),
-                    contentDescription = "Logo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, theme.accent, RoundedCornerShape(8.dp))
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(
+                        painter = painterResource(id = R.drawable.netstar_logo),
+                        contentDescription = "Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(if (isTv) 42.dp else 38.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, theme.accent, RoundedCornerShape(8.dp))
+                    )
+                    if (isTv) {
+                        Text(
+                            text = tLabel(systemLanguage, selectedTab),
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     IconButton(
                         onClick = onOpenVpn,
@@ -1147,11 +1206,13 @@ fun NetStarHomeScreen(
                     ) {
                         Text(activeBridgeLabel.take(8), color = Color.White, fontSize = 10.sp, maxLines = 1)
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
-                    ) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.accent, modifier = Modifier.size(18.dp))
+                    if (!isTv) {
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.accent, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -1160,7 +1221,7 @@ fun NetStarHomeScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    onValueChange = onSearchQueryChange,
                     placeholder = { Text("Search Live TV, Movies...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = theme.accent) },
                     singleLine = true,
@@ -1178,7 +1239,7 @@ fun NetStarHomeScreen(
                     (listOf("All") + catalogNames).forEach { cat ->
                         FilterChip(
                             selected = selectedCatalog == cat,
-                            onClick = { selectedCatalog = cat },
+                            onClick = { onSelectCatalog(cat) },
                             label = { Text(cat, fontSize = 11.sp, maxLines = 1) }
                         )
                     }
@@ -1201,22 +1262,91 @@ fun NetStarHomeScreen(
                 }
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 148.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    state = gridState,
+                    columns = GridCells.Adaptive(minSize = if (isTv) 168.dp else 148.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(filteredList) { item ->
+                    itemsIndexed(filteredList) { index, item ->
                         MediaCard(
                             item = item,
                             theme = theme,
+                            isTv = isTv,
                             isFav = favoriteTitles.contains(item.title),
+                            focusModifier = if (index == lastFocusedIndex) Modifier.focusRequester(restoreFocusRequester) else Modifier,
                             onToggleFav = { onToggleFavorite(item.title) },
-                            onClick = { onPlay(item) },
+                            onClick = { onPlay(item, index) },
                             onDownload = { downloadVideo(context, item) }
                         )
                     }
                 }
             }
+        }
+    }
+
+    if (isTv) {
+        // TV Layout: Left Side Navigation Rail + Full Height Content
+        Row(modifier = Modifier.fillMaxSize().background(theme.bg)) {
+            NavigationRail(
+                containerColor = theme.card,
+                modifier = Modifier.width(84.dp).fillMaxHeight()
+            ) {
+                Spacer(modifier = Modifier.height(12.dp))
+                navItems.forEach { (id, icon, label) ->
+                    NavigationRailItem(
+                        selected = selectedTab == id,
+                        onClick = { onSelectTab(id) },
+                        icon = { Icon(icon, contentDescription = label) },
+                        label = { Text(label, fontSize = 10.sp, maxLines = 1) },
+                        colors = NavigationRailItemDefaults.colors(
+                            selectedIconColor = theme.accent,
+                            selectedTextColor = theme.accent,
+                            unselectedIconColor = Color.Gray,
+                            unselectedTextColor = Color.Gray,
+                            indicatorColor = theme.accent.copy(alpha = 0.18f)
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                NavigationRailItem(
+                    selected = false,
+                    onClick = onOpenSettings,
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                    label = { Text(tLabel(systemLanguage, "Settings"), fontSize = 10.sp, maxLines = 1) },
+                    colors = NavigationRailItemDefaults.colors(
+                        unselectedIconColor = theme.accent,
+                        unselectedTextColor = Color.LightGray
+                    )
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            mainContent(Modifier.weight(1f))
+        }
+    } else {
+        // Phone Layout: Bottom Navigation Bar
+        Scaffold(
+            containerColor = theme.bg,
+            bottomBar = {
+                NavigationBar(containerColor = theme.card) {
+                    navItems.forEach { (id, icon, label) ->
+                        NavigationBarItem(
+                            selected = selectedTab == id,
+                            onClick = { onSelectTab(id) },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label, fontSize = 10.sp, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = theme.accent,
+                                selectedTextColor = theme.accent,
+                                unselectedIconColor = Color.Gray,
+                                unselectedTextColor = Color.Gray,
+                                indicatorColor = theme.accent.copy(alpha = 0.15f)
+                            )
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            mainContent(Modifier.padding(innerPadding))
         }
     }
 }
@@ -1225,7 +1355,9 @@ fun NetStarHomeScreen(
 fun MediaCard(
     item: MediaContent,
     theme: AppTheme,
+    isTv: Boolean,
     isFav: Boolean,
+    focusModifier: Modifier = Modifier,
     onToggleFav: () -> Unit,
     onClick: () -> Unit,
     onDownload: () -> Unit
@@ -1233,16 +1365,20 @@ fun MediaCard(
     var isFocused by remember { mutableStateOf(false) }
 
     Column(
-        modifier = Modifier
+        modifier = focusModifier
             .clip(RoundedCornerShape(12.dp))
-            .background(theme.card)
-            .border(if (isFocused) 2.dp else 1.dp, if (isFocused) theme.accent else Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+            .background(if (isFocused) theme.accent.copy(alpha = 0.14f) else theme.card)
+            .border(
+                width = if (isFocused) (if (isTv) 3.dp else 2.dp) else 1.dp,
+                color = if (isFocused) theme.accent else Color.White.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(12.dp)
+            )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
             .padding(8.dp)
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg)) {
+        Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 108.dp else 92.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg)) {
             if (!item.iconUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = item.iconUrl,
@@ -1253,16 +1389,18 @@ fun MediaCard(
             } else {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = theme.accent, modifier = Modifier.size(34.dp).align(Alignment.Center))
             }
-            IconButton(
-                onClick = onToggleFav,
-                modifier = Modifier.align(Alignment.TopEnd).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-            ) {
-                Icon(
-                    imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Fav",
-                    tint = if (isFav) theme.accent else Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
+            if (!isTv) {
+                IconButton(
+                    onClick = onToggleFav,
+                    modifier = Modifier.align(Alignment.TopEnd).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(
+                        imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Fav",
+                        tint = if (isFav) theme.accent else Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -1272,10 +1410,16 @@ fun MediaCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                Text(item.info, color = Color(0xFF94A3B8), fontSize = 10.sp, maxLines = 1)
+                Text(
+                    item.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = if (isTv) 13.sp else 12.sp,
+                    maxLines = 1
+                )
+                Text(item.info, color = Color(0xFF94A3B8), fontSize = if (isTv) 11.sp else 10.sp, maxLines = 1)
             }
-            if (item.category == "Movies" && item.streamUrl.isNotBlank()) {
+            if (item.category == "Movies" && item.streamUrl.isNotBlank() && !isTv) {
                 IconButton(onClick = onDownload, modifier = Modifier.size(26.dp)) {
                     Icon(Icons.Default.Download, contentDescription = "Download", tint = theme.accent, modifier = Modifier.size(16.dp))
                 }
