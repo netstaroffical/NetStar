@@ -2,6 +2,8 @@ package com.netstar.app
 
 import android.app.DownloadManager
 import android.app.UiModeManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,10 +26,12 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,6 +83,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
+import org.json.JSONArray
 import org.json.JSONObject
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -132,6 +137,48 @@ data class BridgeSource(
     val name: String,
     val url: String
 )
+
+fun serializeContinueWatching(list: List<MediaContent>): String {
+    val arr = JSONArray()
+    list.take(15).forEach { m ->
+        val obj = JSONObject()
+        obj.put("title", m.title)
+        obj.put("category", m.category)
+        obj.put("info", m.info)
+        obj.put("iconUrl", m.iconUrl ?: "")
+        obj.put("streamUrl", m.streamUrl)
+        obj.put("clearKey", m.clearKey ?: "")
+        arr.put(obj)
+    }
+    return arr.toString()
+}
+
+fun deserializeContinueWatching(jsonStr: String?): List<MediaContent> {
+    if (jsonStr.isNullOrBlank()) return emptyList()
+    return try {
+        val arr = JSONArray(jsonStr)
+        val out = mutableListOf<MediaContent>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val url = o.optString("streamUrl", "")
+            val key = o.optString("clearKey", "").ifBlank { null }
+            out.add(
+                MediaContent(
+                    title = o.optString("title", "Untitled"),
+                    category = o.optString("category", "Live TV"),
+                    info = o.optString("info", "Continue"),
+                    iconUrl = o.optString("iconUrl", "").ifBlank { null },
+                    streamUrl = url,
+                    sources = if (url.isNotBlank()) listOf(StreamSource("Saved", url, emptyMap(), key)) else emptyList(),
+                    clearKey = key
+                )
+            )
+        }
+        out
+    } catch (e: Exception) {
+        emptyList()
+    }
+}
 
 fun cleanBridgeBaseUrl(rawUrl: String): String {
     return rawUrl.trim()
@@ -528,7 +575,6 @@ fun SplashVideoScreen(isTv: Boolean, onFinished: () -> Unit) {
                 PlayerView(ctx).apply {
                     player = splashPlayer
                     useController = false
-                    // TV-la FIT (full frame, no phone-style crop); Phone-la ZOOM
                     resizeMode = if (isTv) AspectRatioFrameLayout.RESIZE_MODE_FIT else AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
             },
@@ -550,13 +596,16 @@ fun NetStarApp() {
     val prefs = remember { context.getSharedPreferences("netstar_prefs", Context.MODE_PRIVATE) }
 
     var showSplash by remember { mutableStateOf(true) }
+    // Phone + TV rendukkum Default OLED Dark Mode
     var currentThemeName by remember {
         mutableStateOf(
-            prefs.getString("theme", if (isTv) AppTheme.OLED_DARK.name else AppTheme.MAROON_PINK.name)
-                ?: AppTheme.OLED_DARK.name
+            prefs.getString("theme", AppTheme.OLED_DARK.name) ?: AppTheme.OLED_DARK.name
         )
     }
     val currentTheme = AppTheme.values().find { it.name == currentThemeName } ?: AppTheme.OLED_DARK
+
+    var accountName by remember { mutableStateOf(prefs.getString("account_name", "Net Star User") ?: "Net Star User") }
+    var accountEmail by remember { mutableStateOf(prefs.getString("account_email", "") ?: "") }
 
     var systemLanguage by remember { mutableStateOf(prefs.getString("sys_lang", "English") ?: "English") }
     var filterLanguage by remember { mutableStateOf(prefs.getString("filter_lang", "All") ?: "All") }
@@ -588,7 +637,84 @@ fun NetStarApp() {
         mutableStateOf(prefs.getStringSet("favorites", emptySet()) ?: emptySet())
     }
 
-    // Preserved Home State (Back vandha meendum mela pogaadhu!)
+    var continueWatching by remember {
+        mutableStateOf(deserializeContinueWatching(prefs.getString("continue_watching", "")))
+    }
+
+    fun addToContinueWatching(media: MediaContent) {
+        if (media.streamUrl.isBlank()) return
+        val updated = (listOf(media) + continueWatching.filterNot { it.title == media.title }).take(15)
+        continueWatching = updated
+        prefs.edit().putString("continue_watching", serializeContinueWatching(updated)).apply()
+    }
+
+    fun toggleFavorite(title: String) {
+        val updated = if (favoriteTitles.contains(title)) favoriteTitles - title else favoriteTitles + title
+        favoriteTitles = updated
+        prefs.edit().putStringSet("favorites", updated).apply()
+    }
+
+    fun exportSyncCode(): String {
+        val obj = JSONObject()
+        obj.put("account_name", accountName)
+        obj.put("account_email", accountEmail)
+        obj.put("theme", currentThemeName)
+        obj.put("m3u_url", savedPlaylistUrl)
+        obj.put("favorites", JSONArray(favoriteTitles.toList()))
+        val brArr = JSONArray()
+        savedBridges.forEach { brArr.put("${it.name}||${it.url}") }
+        obj.put("bridges_v4", brArr)
+        obj.put("continue_watching", JSONArray(serializeContinueWatching(continueWatching)))
+        return Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    }
+
+    fun importSyncCode(code: String): Boolean {
+        return try {
+            val decoded = String(Base64.decode(code.trim(), Base64.DEFAULT), Charsets.UTF_8)
+            val obj = JSONObject(decoded)
+            val name = obj.optString("account_name", accountName)
+            val email = obj.optString("account_email", accountEmail)
+            val themeVal = obj.optString("theme", currentThemeName)
+            val m3u = obj.optString("m3u_url", savedPlaylistUrl)
+
+            val favSet = mutableSetOf<String>()
+            obj.optJSONArray("favorites")?.let { arr ->
+                for (i in 0 until arr.length()) favSet.add(arr.getString(i))
+            }
+
+            val bridgesList = mutableListOf<BridgeSource>()
+            obj.optJSONArray("bridges_v4")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val parts = arr.getString(i).split("||")
+                    if (parts.size == 2) bridgesList.add(BridgeSource(parts[0], parts[1]))
+                }
+            }
+
+            val cwStr = obj.optJSONArray("continue_watching")?.toString() ?: ""
+
+            accountName = name
+            accountEmail = email
+            currentThemeName = themeVal
+            savedPlaylistUrl = m3u
+            favoriteTitles = favSet
+            if (bridgesList.isNotEmpty()) savedBridges = bridgesList
+            continueWatching = deserializeContinueWatching(cwStr)
+
+            prefs.edit()
+                .putString("account_name", name)
+                .putString("account_email", email)
+                .putString("theme", themeVal)
+                .putString("m3u_url", m3u)
+                .putStringSet("favorites", favSet)
+                .putStringSet("bridges_v4", savedBridges.map { "${it.name}||${it.url}" }.toSet())
+                .putString("continue_watching", cwStr)
+                .apply()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     var selectedTab by remember { mutableStateOf(if (isTv) "Live TV" else "Movies") }
     var selectedCatalog by remember { mutableStateOf("All") }
     var searchQuery by remember { mutableStateOf("") }
@@ -650,15 +776,27 @@ fun NetStarApp() {
                     else -> m.category != "Live TV" && !m.streamUrl.contains(".mpd", true)
                 }
                 if (useLibVlc) {
-                    NetStarLibVlcPlayerScreen(media = m, theme = currentTheme, onBack = {
-                        returningFromPlayer = true
-                        selectedMedia = null
-                    })
+                    NetStarLibVlcPlayerScreen(
+                        media = m,
+                        theme = currentTheme,
+                        isFav = favoriteTitles.contains(m.title),
+                        onToggleFav = { toggleFavorite(m.title) },
+                        onBack = {
+                            returningFromPlayer = true
+                            selectedMedia = null
+                        }
+                    )
                 } else {
-                    NetStarExoPlayerScreen(media = m, theme = currentTheme, onBack = {
-                        returningFromPlayer = true
-                        selectedMedia = null
-                    })
+                    NetStarExoPlayerScreen(
+                        media = m,
+                        theme = currentTheme,
+                        isFav = favoriteTitles.contains(m.title),
+                        onToggleFav = { toggleFavorite(m.title) },
+                        onBack = {
+                            returningFromPlayer = true
+                            selectedMedia = null
+                        }
+                    )
                 }
             } else {
                 NetStarHomeScreen(
@@ -677,13 +815,10 @@ fun NetStarApp() {
                     onOpenBridgePicker = { showBridgePicker = true },
                     onOpenSettings = { showSettings = true },
                     catalogNames = bridgeCatalogs,
+                    continueWatching = continueWatching,
                     allOriginalItems = customLiveChannels + bridgeItems,
                     favoriteTitles = favoriteTitles,
-                    onToggleFavorite = { title ->
-                        val updated = if (favoriteTitles.contains(title)) favoriteTitles - title else favoriteTitles + title
-                        favoriteTitles = updated
-                        prefs.edit().putStringSet("favorites", updated).apply()
-                    },
+                    onToggleFavorite = { toggleFavorite(it) },
                     selectedTab = selectedTab,
                     onSelectTab = {
                         selectedTab = it
@@ -702,6 +837,7 @@ fun NetStarApp() {
                     onPlay = { item, index ->
                         lastFocusedIndex = index
                         if (item.streamUrl.isNotBlank()) {
+                            addToContinueWatching(item)
                             if (playerMode == "EXTERNAL") {
                                 openInExternalPlayer(context, item.streamUrl, item.title)
                             } else {
@@ -714,10 +850,12 @@ fun NetStarApp() {
                                 scope.launch {
                                     val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
                                     if (streams.isNotEmpty()) {
+                                        val playable = item.copy(streamUrl = streams.first().url, sources = streams)
+                                        addToContinueWatching(playable)
                                         if (playerMode == "EXTERNAL") {
                                             openInExternalPlayer(context, streams.first().url, item.title)
                                         } else {
-                                            selectedMedia = item.copy(streamUrl = streams.first().url, sources = streams)
+                                            selectedMedia = playable
                                         }
                                     } else {
                                         Toast.makeText(context, "Stream link illa. Settings-la stream bridge add pannunga.", Toast.LENGTH_LONG).show()
@@ -795,13 +933,16 @@ fun NetStarApp() {
             }
 
             if (showSettings) {
-                var expandedFolder by remember { mutableStateOf("Themes") }
+                var expandedFolder by remember { mutableStateOf("Account") }
                 var inputM3u by remember { mutableStateOf(savedPlaylistUrl) }
                 var newBridgeName by remember { mutableStateOf("") }
                 var newBridgeUrl by remember { mutableStateOf("") }
                 var directUrlTitle by remember { mutableStateOf("Direct Stream") }
                 var directUrlInput by remember { mutableStateOf("") }
                 var directClearKey by remember { mutableStateOf("") }
+                var inputAccName by remember { mutableStateOf(accountName) }
+                var inputAccEmail by remember { mutableStateOf(accountEmail) }
+                var inputSyncCode by remember { mutableStateOf("") }
 
                 AlertDialog(
                     onDismissRequest = { showSettings = false },
@@ -812,6 +953,76 @@ fun NetStarApp() {
                             modifier = Modifier.verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // 7. Account & Sync (Phone <-> TV)
+                            SettingsFolderHeader("Account & Sync (Phone ↔ TV)", expandedFolder == "Account", currentTheme.accent) {
+                                expandedFolder = if (expandedFolder == "Account") "" else "Account"
+                            }
+                            if (expandedFolder == "Account") {
+                                OutlinedTextField(
+                                    value = inputAccName,
+                                    onValueChange = { inputAccName = it },
+                                    placeholder = { Text("Profile Name", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = inputAccEmail,
+                                    onValueChange = { inputAccEmail = it },
+                                    placeholder = { Text("Email (Optional)", fontSize = 12.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        accountName = inputAccName.ifBlank { "Net Star User" }
+                                        accountEmail = inputAccEmail.trim()
+                                        prefs.edit()
+                                            .putString("account_name", accountName)
+                                            .putString("account_email", accountEmail)
+                                            .apply()
+                                        Toast.makeText(context, "Account saved!", Toast.LENGTH_SHORT).show()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
+                                ) {
+                                    Text("Save Account")
+                                }
+
+                                Divider(color = Color.White.copy(alpha = 0.1f))
+                                Text("Sync Favorites, Sources & Continue Watching:", color = Color.LightGray, fontSize = 11.sp)
+                                Button(
+                                    onClick = {
+                                        val code = exportSyncCode()
+                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cb.setPrimaryClip(ClipData.newPlainText("NetStarSync", code))
+                                        Toast.makeText(context, "Sync Code copied! TV-la paste pannunga.", Toast.LENGTH_LONG).show()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                                ) {
+                                    Text("Copy Sync Code (Export)")
+                                }
+                                OutlinedTextField(
+                                    value = inputSyncCode,
+                                    onValueChange = { inputSyncCode = it },
+                                    placeholder = { Text("Paste Sync Code here...", fontSize = 11.sp) },
+                                    maxLines = 2,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        if (importSyncCode(inputSyncCode)) {
+                                            Toast.makeText(context, "Data synced successfully!", Toast.LENGTH_SHORT).show()
+                                            inputSyncCode = ""
+                                            refreshTrigger++
+                                        } else {
+                                            Toast.makeText(context, "Invalid Sync Code.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
+                                ) {
+                                    Text("Restore Sync Code (Import)")
+                                }
+                            }
+
                             SettingsFolderHeader("1. Themes (Dark Mode + 9 Colors)", expandedFolder == "Themes", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Themes") "" else "Themes"
                             }
@@ -1028,7 +1239,7 @@ fun NetStarApp() {
                                             val key = directClearKey.trim().ifBlank { null }
                                             if (url.startsWith("http://") || url.startsWith("https://")) {
                                                 val cat = if (url.contains(".m3u8", true) || url.contains(".mpd", true)) "Live TV" else "Movies"
-                                                selectedMedia = MediaContent(
+                                                val m = MediaContent(
                                                     title = directUrlTitle.ifBlank { "Direct Stream" },
                                                     category = cat,
                                                     info = "Direct URL",
@@ -1036,6 +1247,8 @@ fun NetStarApp() {
                                                     sources = listOf(StreamSource("Direct Link", url, emptyMap(), key)),
                                                     clearKey = key
                                                 )
+                                                addToContinueWatching(m)
+                                                selectedMedia = m
                                                 showSettings = false
                                             } else {
                                                 Toast.makeText(context, "Valid http/https URL podunga.", Toast.LENGTH_SHORT).show()
@@ -1096,6 +1309,7 @@ fun NetStarHomeScreen(
     onOpenBridgePicker: () -> Unit,
     onOpenSettings: () -> Unit,
     catalogNames: List<String>,
+    continueWatching: List<MediaContent>,
     allOriginalItems: List<MediaContent>,
     favoriteTitles: Set<String>,
     onToggleFavorite: (String) -> Unit,
@@ -1132,7 +1346,6 @@ fun NetStarHomeScreen(
         }
     }
 
-    // Back vandha udane adhe channel/movie position & focus restore pannum!
     LaunchedEffect(returningFromPlayer, filteredList.size) {
         if (returningFromPlayer && lastFocusedIndex in filteredList.indices) {
             gridState.scrollToItem(lastFocusedIndex)
@@ -1217,6 +1430,28 @@ fun NetStarHomeScreen(
                 }
             }
 
+            // Continue Watching Row
+            if (continueWatching.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("Continue Watching", color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(continueWatching) { cwItem ->
+                        Box(modifier = Modifier.width(if (isTv) 160.dp else 135.dp)) {
+                            MediaCard(
+                                item = cwItem,
+                                theme = theme,
+                                isTv = isTv,
+                                isFav = favoriteTitles.contains(cwItem.title),
+                                onToggleFav = { onToggleFavorite(cwItem.title) },
+                                onClick = { onPlay(cwItem, -1) },
+                                onDownload = { downloadVideo(context, cwItem) }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (selectedTab == "Search") {
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
@@ -1285,7 +1520,6 @@ fun NetStarHomeScreen(
     }
 
     if (isTv) {
-        // TV Layout: Left Side Navigation Rail + Full Height Content
         Row(modifier = Modifier.fillMaxSize().background(theme.bg)) {
             NavigationRail(
                 containerColor = theme.card,
@@ -1323,7 +1557,6 @@ fun NetStarHomeScreen(
             mainContent(Modifier.weight(1f))
         }
     } else {
-        // Phone Layout: Bottom Navigation Bar
         Scaffold(
             containerColor = theme.bg,
             bottomBar = {
@@ -1378,7 +1611,7 @@ fun MediaCard(
             .clickable { onClick() }
             .padding(8.dp)
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 108.dp else 92.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg)) {
+        Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 104.dp else 90.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg)) {
             if (!item.iconUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = item.iconUrl,
@@ -1389,18 +1622,21 @@ fun MediaCard(
             } else {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = theme.accent, modifier = Modifier.size(34.dp).align(Alignment.Center))
             }
-            if (!isTv) {
-                IconButton(
-                    onClick = onToggleFav,
-                    modifier = Modifier.align(Alignment.TopEnd).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                ) {
-                    Icon(
-                        imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Fav",
-                        tint = if (isFav) theme.accent else Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
+            // Favorite Heart Icon visible on BOTH Phone and TV
+            IconButton(
+                onClick = onToggleFav,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(if (isTv) 30.dp else 26.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.65f))
+            ) {
+                Icon(
+                    imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Fav",
+                    tint = if (isFav) theme.accent else Color.White,
+                    modifier = Modifier.size(if (isTv) 18.dp else 15.dp)
+                )
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -1429,7 +1665,13 @@ fun MediaCard(
 }
 
 @Composable
-fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
+fun NetStarExoPlayerScreen(
+    media: MediaContent,
+    theme: AppTheme,
+    isFav: Boolean,
+    onToggleFav: () -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val availableSources = remember(media) {
         if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl, emptyMap(), media.clearKey))
@@ -1589,6 +1831,11 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
                     onClick = { showSourcesDialog = true }
                 )
                 TvFocusButton(
+                    text = if (isFav) "Fav ★" else "Fav ☆",
+                    theme = theme,
+                    onClick = onToggleFav
+                )
+                TvFocusButton(
                     text = "Quality",
                     theme = theme,
                     onClick = {
@@ -1698,7 +1945,13 @@ fun NetStarExoPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> U
 }
 
 @Composable
-fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -> Unit) {
+fun NetStarLibVlcPlayerScreen(
+    media: MediaContent,
+    theme: AppTheme,
+    isFav: Boolean,
+    onToggleFav: () -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
     val availableSources = remember(media) {
         if (media.sources.isNotEmpty()) media.sources else listOf(StreamSource("Default", media.streamUrl))
@@ -1828,6 +2081,11 @@ fun NetStarLibVlcPlayerScreen(media: MediaContent, theme: AppTheme, onBack: () -
                     theme = theme,
                     modifier = Modifier.focusRequester(sourcesBtnFocus),
                     onClick = { showSourcesDialog = true }
+                )
+                TvFocusButton(
+                    text = if (isFav) "Fav ★" else "Fav ☆",
+                    theme = theme,
+                    onClick = onToggleFav
                 )
                 TvFocusButton(
                     text = if (useHw) "HW" else "SW",
