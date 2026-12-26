@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -92,12 +93,29 @@ import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.net.InetAddress
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 fun isTvDevice(context: Context): Boolean {
     val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     val isTvMode = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
     val hasLeanback = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     return isTvMode || hasLeanback
+}
+
+fun formatTimeMs(ms: Long): String {
+    if (ms <= 0L) return "00:00"
+    val totalSec = ms / 1000
+    val hrs = totalSec / 3600
+    val min = (totalSec % 3600) / 60
+    val sec = totalSec % 60
+    return if (hrs > 0) String.format("%d:%02d:%02d", hrs, min, sec)
+    else String.format("%02d:%02d", min, sec)
+}
+
+fun getCurrentClockText(): String {
+    return SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
 }
 
 enum class AppTheme(val label: String, val accent: Color, val bg: Color, val card: Color) {
@@ -984,7 +1002,6 @@ fun NetStarApp() {
                             modifier = Modifier.verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // 1. DoH (First Place)
                             SettingsFolderHeader("1. DoH (DNS over HTTPS)", expandedFolder == "DoH", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "DoH") "" else "DoH"
                             }
@@ -1012,7 +1029,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 2. Themes
                             SettingsFolderHeader("2. Themes (Dark Mode + 9 Colors)", expandedFolder == "Themes", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Themes") "" else "Themes"
                             }
@@ -1044,7 +1060,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 3. System Language
                             SettingsFolderHeader("3. System Language", expandedFolder == "SysLang", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "SysLang") "" else "SysLang"
                             }
@@ -1063,7 +1078,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 4. Filter Language
                             SettingsFolderHeader("4. Filter Language", expandedFolder == "FilterLang", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "FilterLang") "" else "FilterLang"
                             }
@@ -1082,7 +1096,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 5. Account & Sync (5th Place + Photo Picker)
                             SettingsFolderHeader("5. Account & Sync (Phone ↔ TV)", expandedFolder == "Account", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Account") "" else "Account"
                             }
@@ -1199,7 +1212,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 6. Player Engine
                             SettingsFolderHeader("6. Player Engine", expandedFolder == "Player", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Player") "" else "Player"
                             }
@@ -1232,7 +1244,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 7. Bridges & Live TV Playlist
                             SettingsFolderHeader("7. Bridges & Live TV Playlist", expandedFolder == "Sources", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Sources") "" else "Sources"
                             }
@@ -1318,7 +1329,6 @@ fun NetStarApp() {
                                 }
                             }
 
-                            // 8. Play Direct Video URL
                             SettingsFolderHeader("8. Play Direct Video URL", expandedFolder == "DirectUrl", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "DirectUrl") "" else "DirectUrl"
                             }
@@ -1476,7 +1486,6 @@ fun NetStarHomeScreen(
 
     val mainContent: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.fillMaxSize().padding(if (isTv) 16.dp else 12.dp)) {
-            // Single Unified Top Bar Container
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1523,7 +1532,6 @@ fun NetStarHomeScreen(
                     ) {
                         Text(activeBridgeLabel.take(10), color = Color.White, fontSize = 11.sp, maxLines = 1)
                     }
-                    // Account Avatar (Replaces DoH) -> Opens Settings
                     Box(
                         modifier = Modifier
                             .size(34.dp)
@@ -1802,8 +1810,13 @@ fun NetStarExoPlayerScreen(
     var statusText by remember { mutableStateOf("Live TV (ExoPlayer)...") }
 
     var isPlayingState by remember { mutableStateOf(true) }
+    var currentTimeMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableStateOf(0L) }
+    var clockText by remember { mutableStateOf(getCurrentClockText()) }
+    var volumePercent by remember { mutableStateOf(100) }
+
     val focusRequester = remember { FocusRequester() }
-    val sourcesBtnFocus = remember { FocusRequester() }
+    val playBtnFocus = remember { FocusRequester() }
 
     val exoPlayer = remember(currentSourceUrl, activeSource.clearKey) {
         val dataSourceFactory = DefaultHttpDataSource.Factory()
@@ -1842,10 +1855,33 @@ fun NetStarExoPlayerScreen(
             }
     }
 
+    val loudnessEnhancer = remember(exoPlayer.audioSessionId) {
+        try {
+            LoudnessEnhancer(exoPlayer.audioSessionId).apply { enabled = true }
+        } catch (_: Exception) { null }
+    }
+
+    LaunchedEffect(volumePercent, loudnessEnhancer) {
+        val gainMb = ((volumePercent - 100) * 10).coerceAtLeast(0)
+        try {
+            loudnessEnhancer?.setTargetGain(gainMb)
+            loudnessEnhancer?.enabled = gainMb > 0
+        } catch (_: Exception) {}
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimeMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            clockText = getCurrentClockText()
+            delay(1000)
+        }
+    }
+
     LaunchedEffect(isPlayingState) {
         delay(80)
         if (!isPlayingState) {
-            try { sourcesBtnFocus.requestFocus() } catch (_: Exception) {}
+            try { playBtnFocus.requestFocus() } catch (_: Exception) {}
         } else {
             try { focusRequester.requestFocus() } catch (_: Exception) {}
         }
@@ -1871,7 +1907,11 @@ fun NetStarExoPlayerScreen(
             }
         }
         exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener); exoPlayer.release() }
+        onDispose {
+            try { loudnessEnhancer?.release() } catch (_: Exception) {}
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
     }
 
     fun togglePlayPause() {
@@ -1884,6 +1924,12 @@ fun NetStarExoPlayerScreen(
         }
     }
 
+    fun seekBy(deltaMs: Long) {
+        val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
+        exoPlayer.seekTo(target)
+        currentTimeMs = target
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1893,15 +1939,11 @@ fun NetStarExoPlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown) {
                     when (keyEvent.key) {
-                        Key.Back, Key.Escape -> {
-                            onBack()
-                            true
-                        }
+                        Key.Back, Key.Escape -> { onBack(); true }
+                        Key.DirectionLeft -> { seekBy(-10_000L); true }
+                        Key.DirectionRight -> { seekBy(10_000L); true }
                         Key.DirectionCenter, Key.Enter -> {
-                            if (isPlayingState) {
-                                togglePlayPause()
-                                true
-                            } else false
+                            if (isPlayingState) { togglePlayPause(); true } else false
                         }
                         else -> false
                     }
@@ -1933,84 +1975,144 @@ fun NetStarExoPlayerScreen(
             )
         }
 
-        // Overlay ONLY visible when PAUSED
         if (!isPlayingState) {
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    IconButton(onClick = { exoPlayer.seekToDefaultPosition(); exoPlayer.play(); isPlayingState = true }) {
+                        Icon(Icons.Default.Replay, contentDescription = "Restart", tint = Color.White, modifier = Modifier.size(26.dp))
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(clockText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(media.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(activeSource.name, color = Color.LightGray, fontSize = 12.sp, maxLines = 1)
+                }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.75f)).padding(8.dp).horizontalScroll(rememberScrollState()),
+                modifier = Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(28.dp)
             ) {
-                TvFocusButton(
-                    text = "Play",
-                    theme = theme,
-                    modifier = Modifier.focusRequester(sourcesBtnFocus),
-                    onClick = { togglePlayPause() }
-                )
-                TvFocusButton(
-                    text = "Sources",
-                    theme = theme,
-                    onClick = { showSourcesDialog = true }
-                )
-                TvFocusButton(
-                    text = if (isFav) "Fav ★" else "Fav ☆",
-                    theme = theme,
-                    onClick = onToggleFav
-                )
-                TvFocusButton(
-                    text = "Quality",
-                    theme = theme,
-                    onClick = {
-                        val list = mutableListOf<Pair<String, TrackSelectionOverride?>>("Auto" to null)
-                        for (group in exoPlayer.currentTracks.groups) {
-                            if (group.type == C.TRACK_TYPE_VIDEO) {
-                                for (i in 0 until group.length) {
-                                    val h = group.getTrackFormat(i).height
-                                    val label = if (h > 0) "${h}p" else "Track ${i + 1}"
-                                    list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                IconButton(
+                    onClick = { seekBy(-10_000L) },
+                    modifier = Modifier.size(54.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+                IconButton(
+                    onClick = { togglePlayPause() },
+                    modifier = Modifier.size(66.dp).clip(CircleShape).background(theme.accent).focusRequester(playBtnFocus)
+                ) {
+                    Icon(
+                        imageVector = if (isPlayingState) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        tint = Color.White,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { seekBy(10_000L) },
+                    modifier = Modifier.size(54.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(formatTimeMs(currentTimeMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = if (durationMs > 0) (currentTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { frac ->
+                            if (durationMs > 0) {
+                                val target = (frac * durationMs).toLong()
+                                currentTimeMs = target
+                                exoPlayer.seekTo(target)
+                            }
+                        },
+                        colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = Color.White, inactiveTrackColor = Color.Gray),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        if (durationMs > 0) "-${formatTimeMs((durationMs - currentTimeMs).coerceAtLeast(0L))}" else "LIVE",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvFocusButton(
+                        text = "Vol: $volumePercent%",
+                        theme = theme,
+                        onClick = { volumePercent = if (volumePercent >= 200) 100 else volumePercent + 25 }
+                    )
+                    TvFocusButton(
+                        text = "Resize",
+                        theme = theme,
+                        onClick = {
+                            resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        }
+                    )
+                    TvFocusButton(
+                        text = "Audio",
+                        theme = theme,
+                        onClick = {
+                            val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
+                            for (group in exoPlayer.currentTracks.groups) {
+                                if (group.type == C.TRACK_TYPE_AUDIO) {
+                                    for (i in 0 until group.length) {
+                                        val f = group.getTrackFormat(i)
+                                        list.add((f.label ?: f.language ?: "Audio ${list.size + 1}") to TrackSelectionOverride(group.mediaTrackGroup, i))
+                                    }
                                 }
                             }
+                            audioTracks = list
+                            showAudioDialog = true
                         }
-                        qualityTracks = list.distinctBy { it.first }
-                        showQualityDialog = true
-                    }
-                )
-                TvFocusButton(
-                    text = "Audio",
-                    theme = theme,
-                    onClick = {
-                        val list = mutableListOf<Pair<String, TrackSelectionOverride>>()
-                        for (group in exoPlayer.currentTracks.groups) {
-                            if (group.type == C.TRACK_TYPE_AUDIO) {
-                                for (i in 0 until group.length) {
-                                    val f = group.getTrackFormat(i)
-                                    list.add((f.label ?: f.language ?: "Audio ${list.size + 1}") to TrackSelectionOverride(group.mediaTrackGroup, i))
+                    )
+                    TvFocusButton(text = "Source", theme = theme, onClick = { showSourcesDialog = true })
+                    TvFocusButton(
+                        text = "Quality",
+                        theme = theme,
+                        onClick = {
+                            val list = mutableListOf<Pair<String, TrackSelectionOverride?>>("Auto" to null)
+                            for (group in exoPlayer.currentTracks.groups) {
+                                if (group.type == C.TRACK_TYPE_VIDEO) {
+                                    for (i in 0 until group.length) {
+                                        val h = group.getTrackFormat(i).height
+                                        val label = if (h > 0) "${h}p" else "Track ${i + 1}"
+                                        list.add(label to TrackSelectionOverride(group.mediaTrackGroup, i))
+                                    }
                                 }
                             }
+                            qualityTracks = list.distinctBy { it.first }
+                            showQualityDialog = true
                         }
-                        audioTracks = list
-                        showAudioDialog = true
-                    }
-                )
-                TvFocusButton(
-                    text = "Zoom/Fit",
-                    theme = theme,
-                    onClick = {
-                        resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                )
-                TvFocusButton(
-                    text = "External",
-                    theme = theme,
-                    onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }
-                )
+                    )
+                    TvFocusButton(text = if (isFav) "Fav ★" else "Fav ☆", theme = theme, onClick = onToggleFav)
+                    TvFocusButton(text = "External", theme = theme, onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) })
+                }
             }
         }
 
@@ -2088,13 +2190,18 @@ fun NetStarLibVlcPlayerScreen(
     var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
     val activeSource = availableSources.find { it.url == currentSourceUrl } ?: availableSources.first()
     var useHw by remember { mutableStateOf(true) }
-    var statusText by remember { mutableStateOf("Movies (LibVLC)...") }
+    var statusText by remember { mutableStateOf("Loading...") }
     var scaleMode by remember { mutableStateOf(VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) }
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
 
     var isPlayingState by remember { mutableStateOf(true) }
+    var currentTimeMs by remember { mutableStateOf(0L) }
+    var durationMs by remember { mutableStateOf(0L) }
+    var clockText by remember { mutableStateOf(getCurrentClockText()) }
+    var volumePercent by remember { mutableStateOf(100) }
+
     val focusRequester = remember { FocusRequester() }
     val playBtnFocus = remember { FocusRequester() }
 
@@ -2110,8 +2217,22 @@ fun NetStarLibVlcPlayerScreen(
         vlcPlayer.media = m
         m.release()
         vlcPlayer.videoScale = scaleMode
+        vlcPlayer.volume = volumePercent
         vlcPlayer.play()
         isPlayingState = true
+    }
+
+    LaunchedEffect(volumePercent) {
+        vlcPlayer.volume = volumePercent
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimeMs = vlcPlayer.time.coerceAtLeast(0L)
+            durationMs = vlcPlayer.length.coerceAtLeast(0L)
+            clockText = getCurrentClockText()
+            delay(1000)
+        }
     }
 
     LaunchedEffect(isPlayingState) {
@@ -2150,6 +2271,12 @@ fun NetStarLibVlcPlayerScreen(
         }
     }
 
+    fun seekBy(deltaMs: Long) {
+        val target = (vlcPlayer.time + deltaMs).coerceIn(0L, durationMs.coerceAtLeast(1L))
+        vlcPlayer.time = target
+        currentTimeMs = target
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2159,15 +2286,11 @@ fun NetStarLibVlcPlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown) {
                     when (keyEvent.key) {
-                        Key.Back, Key.Escape -> {
-                            onBack()
-                            true
-                        }
+                        Key.Back, Key.Escape -> { onBack(); true }
+                        Key.DirectionLeft -> { seekBy(-10_000L); true }
+                        Key.DirectionRight -> { seekBy(10_000L); true }
                         Key.DirectionCenter, Key.Enter -> {
-                            if (isPlayingState) {
-                                togglePlayPause()
-                                true
-                            } else false
+                            if (isPlayingState) { togglePlayPause(); true } else false
                         }
                         else -> false
                     }
@@ -2200,63 +2323,119 @@ fun NetStarLibVlcPlayerScreen(
             )
         }
 
-        // Overlay ONLY visible when PAUSED
         if (!isPlayingState) {
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                Text(media.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    IconButton(onClick = { vlcPlayer.time = 0L; vlcPlayer.play(); isPlayingState = true }) {
+                        Icon(Icons.Default.Replay, contentDescription = "Restart", tint = Color.White, modifier = Modifier.size(26.dp))
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(clockText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(media.title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(activeSource.name, color = Color.LightGray, fontSize = 12.sp, maxLines = 1)
+                }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.75f)).padding(8.dp).horizontalScroll(rememberScrollState()),
+                modifier = Modifier.align(Alignment.Center),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(28.dp)
             ) {
-                TvFocusButton(
-                    text = "Play",
-                    theme = theme,
-                    modifier = Modifier.focusRequester(playBtnFocus),
-                    onClick = { togglePlayPause() }
-                )
-                TvFocusButton(
-                    text = "Sources",
-                    theme = theme,
-                    onClick = { showSourcesDialog = true }
-                )
-                TvFocusButton(
-                    text = if (isFav) "Fav ★" else "Fav ☆",
-                    theme = theme,
-                    onClick = onToggleFav
-                )
-                TvFocusButton(
-                    text = if (useHw) "HW" else "SW",
-                    theme = theme,
-                    onClick = { useHw = !useHw }
-                )
-                TvFocusButton(
-                    text = "Audio",
-                    theme = theme,
-                    onClick = {
-                        audioTracks = vlcPlayer.audioTracks?.mapNotNull { t -> if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null } ?: emptyList()
-                        showAudioDialog = true
-                    }
-                )
-                TvFocusButton(
-                    text = "Zoom/Fit",
-                    theme = theme,
-                    onClick = {
-                        scaleMode = if (scaleMode == VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) VlcMediaPlayer.ScaleType.SURFACE_FILL else VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-                        vlcPlayer.videoScale = scaleMode
-                    }
-                )
-                TvFocusButton(
-                    text = "External",
-                    theme = theme,
-                    onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) }
-                )
+                IconButton(
+                    onClick = { seekBy(-10_000L) },
+                    modifier = Modifier.size(54.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(Icons.Default.Replay10, contentDescription = "Back 10s", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+                IconButton(
+                    onClick = { togglePlayPause() },
+                    modifier = Modifier.size(66.dp).clip(CircleShape).background(theme.accent).focusRequester(playBtnFocus)
+                ) {
+                    Icon(
+                        imageVector = if (isPlayingState) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        tint = Color.White,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { seekBy(10_000L) },
+                    modifier = Modifier.size(54.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(Icons.Default.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(formatTimeMs(currentTimeMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Slider(
+                        value = if (durationMs > 0) (currentTimeMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                        onValueChange = { frac ->
+                            if (durationMs > 0) {
+                                val target = (frac * durationMs).toLong()
+                                currentTimeMs = target
+                                vlcPlayer.time = target
+                            }
+                        },
+                        colors = SliderDefaults.colors(thumbColor = theme.accent, activeTrackColor = Color.White, inactiveTrackColor = Color.Gray),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        if (durationMs > 0) "-${formatTimeMs((durationMs - currentTimeMs).coerceAtLeast(0L))}" else "--:--",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TvFocusButton(
+                        text = "Vol: $volumePercent%",
+                        theme = theme,
+                        onClick = { volumePercent = if (volumePercent >= 200) 100 else volumePercent + 25 }
+                    )
+                    TvFocusButton(
+                        text = "Resize",
+                        theme = theme,
+                        onClick = {
+                            scaleMode = if (scaleMode == VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT)
+                                VlcMediaPlayer.ScaleType.SURFACE_FILL else VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                            vlcPlayer.videoScale = scaleMode
+                        }
+                    )
+                    TvFocusButton(
+                        text = "Audio",
+                        theme = theme,
+                        onClick = {
+                            audioTracks = vlcPlayer.audioTracks?.mapNotNull { t -> if (t.id >= 0) t.id to (t.name ?: "Audio ${t.id}") else null } ?: emptyList()
+                            showAudioDialog = true
+                        }
+                    )
+                    TvFocusButton(text = "Source", theme = theme, onClick = { showSourcesDialog = true })
+                    TvFocusButton(text = if (useHw) "HW" else "SW", theme = theme, onClick = { useHw = !useHw })
+                    TvFocusButton(text = if (isFav) "Fav ★" else "Fav ☆", theme = theme, onClick = onToggleFav)
+                    TvFocusButton(text = "External", theme = theme, onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) })
+                }
             }
         }
 
