@@ -12,7 +12,7 @@
         android:allowBackup="true"
         android:icon="@drawable/netstar_logo"
         android:roundIcon="@drawable/netstar_logo"
-        android:banner="@drawable/netstar_logo"
+        android:banner="@drawable/tv_banner"
         android:label="Net Star"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
