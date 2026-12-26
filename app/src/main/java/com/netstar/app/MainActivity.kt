@@ -613,15 +613,15 @@ fun NetStarApp() {
 
     var savedPlaylistUrl by remember {
         mutableStateOf(
-            prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/countries/in.m3u")
-                ?: "https://iptv-org.github.io/iptv/countries/in.m3u"
+            prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u"
+            ) ?: "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u"
         )
     }
 
     var savedBridges by remember {
         val saved = prefs.getStringSet("bridges_v4", null)
         val initial = if (saved == null) {
-            listOf(BridgeSource("Cinemeta (Movies)", "https://v3-cinemeta.strem.io/manifest.json"))
+            listOf(BridgeSource("Main (Movies)", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
         } else {
             saved.mapNotNull {
                 val parts = it.split("||")
@@ -737,8 +737,19 @@ fun NetStarApp() {
         if (showSplash) return@LaunchedEffect
         isLoading = true
 
-        customLiveChannels = if (savedPlaylistUrl.isNotBlank()) {
-            fetchM3uChannels(savedPlaylistUrl, useDoh)
+                customLiveChannels = if (savedPlaylistUrl.isNotBlank()) {
+            val urls = savedPlaylistUrl.split(",").map { it.trim() }.filter { it.isNotBlank() }
+            val combined = mutableListOf<MediaContent>()
+            for (u in urls) {
+                val list = fetchM3uChannels(u, useDoh)
+                val tagged = when {
+                    u.contains("tam.m3u", true) -> list.map { it.copy(language = "Tamil", catalogName = "Tamil Live") }
+                    u.contains("mal.m3u", true) -> list.map { it.copy(language = "Malayalam", catalogName = "Malayalam Live") }
+                    else -> list
+                }
+                combined.addAll(tagged)
+            }
+            combined
         } else {
             emptyList()
         }
