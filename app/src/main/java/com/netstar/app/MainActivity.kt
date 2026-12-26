@@ -16,7 +16,9 @@ import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -519,9 +521,9 @@ fun TvFocusButton(
         onClick = onClick,
         modifier = modifier.onFocusChanged { isFocused = it.isFocused },
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (isFocused) theme.accent.copy(alpha = 0.4f) else theme.card
+            containerColor = if (isFocused) theme.accent.copy(alpha = 0.45f) else Color(0xFF1A1A22)
         ),
-        border = if (isFocused) BorderStroke(2.dp, theme.accent) else BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
+        border = if (isFocused) BorderStroke(2.dp, theme.accent) else BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
     ) {
         Text(
             text = text,
@@ -536,17 +538,17 @@ fun TvFocusButton(
 fun SplashVideoScreen(isTv: Boolean, onFinished: () -> Unit) {
     val context = LocalContext.current
     val rawResId = remember(isTv) {
-    val tvId = if (isTv) {
-        context.resources.getIdentifier("splash_video_tv", "raw", context.packageName)
-    } else 0
-    if (tvId != 0) tvId
-    else context.resources.getIdentifier("splash_video", "raw", context.packageName)
-}
+        val tvId = if (isTv) {
+            context.resources.getIdentifier("splash_video_tv", "raw", context.packageName)
+        } else 0
+        if (tvId != 0) tvId
+        else context.resources.getIdentifier("splash_video", "raw", context.packageName)
+    }
+
     if (rawResId == 0) {
         LaunchedEffect(Unit) { onFinished() }
         return
     }
-
 
     val splashPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -600,7 +602,6 @@ fun NetStarApp() {
     val prefs = remember { context.getSharedPreferences("netstar_prefs", Context.MODE_PRIVATE) }
 
     var showSplash by remember { mutableStateOf(true) }
-    // Phone + TV rendukkum Default OLED Dark Mode
     var currentThemeName by remember {
         mutableStateOf(
             prefs.getString("theme", AppTheme.OLED_DARK.name) ?: AppTheme.OLED_DARK.name
@@ -610,6 +611,24 @@ fun NetStarApp() {
 
     var accountName by remember { mutableStateOf(prefs.getString("account_name", "Net Star User") ?: "Net Star User") }
     var accountEmail by remember { mutableStateOf(prefs.getString("account_email", "") ?: "") }
+    var accountPhotoUri by remember { mutableStateOf(prefs.getString("account_photo", "") ?: "") }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+            val uriStr = uri.toString()
+            accountPhotoUri = uriStr
+            prefs.edit().putString("account_photo", uriStr).apply()
+            Toast.makeText(context, "Profile photo updated!", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     var systemLanguage by remember { mutableStateOf(prefs.getString("sys_lang", "English") ?: "English") }
     var filterLanguage by remember { mutableStateOf(prefs.getString("filter_lang", "All") ?: "All") }
@@ -617,7 +636,9 @@ fun NetStarApp() {
 
     var savedPlaylistUrl by remember {
         mutableStateOf(
-            prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,https://iptv-org.github.io/iptv/categories/kids.m3u"
+            prefs.getString(
+                "m3u_url",
+                "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,https://iptv-org.github.io/iptv/categories/kids.m3u"
             ) ?: "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,https://iptv-org.github.io/iptv/categories/kids.m3u"
         )
     }
@@ -727,7 +748,7 @@ fun NetStarApp() {
     var returningFromPlayer by remember { mutableStateOf(false) }
 
     var selectedMedia by remember { mutableStateOf<MediaContent?>(null) }
-    var useDoh by remember { mutableStateOf(false) }
+    var useDoh by remember { mutableStateOf(prefs.getBoolean("use_doh", false)) }
     var showSettings by remember { mutableStateOf(false) }
     var showBridgePicker by remember { mutableStateOf(false) }
     var customLiveChannels by remember { mutableStateOf<List<MediaContent>>(emptyList()) }
@@ -741,17 +762,16 @@ fun NetStarApp() {
         if (showSplash) return@LaunchedEffect
         isLoading = true
 
-                customLiveChannels = if (savedPlaylistUrl.isNotBlank()) {
+        customLiveChannels = if (savedPlaylistUrl.isNotBlank()) {
             val urls = savedPlaylistUrl.split(",").map { it.trim() }.filter { it.isNotBlank() }
             val combined = mutableListOf<MediaContent>()
             for (u in urls) {
                 val list = fetchM3uChannels(u, useDoh)
-                                 val tagged = when {
+                val tagged = when {
                     u.contains("tam.m3u", true) -> list.map { it.copy(language = "Tamil", catalogName = "Tamil Live") }
                     u.contains("mal.m3u", true) -> list.map { it.copy(language = "Malayalam", catalogName = "Malayalam Live") }
                     u.contains("kids.m3u", true) -> list.map { it.copy(language = "All", catalogName = "Kids Live") }
                     else -> list
- 
                 }
                 combined.addAll(tagged)
             }
@@ -783,10 +803,11 @@ fun NetStarApp() {
     MaterialTheme(colorScheme = darkColorScheme(primary = currentTheme.accent, background = currentTheme.bg, surface = currentTheme.card)) {
         Surface(modifier = Modifier.fillMaxSize(), color = currentTheme.bg) {
             if (selectedMedia != null) {
-                BackHandler {
+                val goBack = {
                     returningFromPlayer = true
                     selectedMedia = null
                 }
+                BackHandler { goBack() }
                 val m = selectedMedia!!
                 val useLibVlc = when (playerMode) {
                     "LIBVLC" -> true
@@ -798,10 +819,7 @@ fun NetStarApp() {
                         theme = currentTheme,
                         isFav = favoriteTitles.contains(m.title),
                         onToggleFav = { toggleFavorite(m.title) },
-                        onBack = {
-                            returningFromPlayer = true
-                            selectedMedia = null
-                        }
+                        onBack = goBack
                     )
                 } else {
                     NetStarExoPlayerScreen(
@@ -809,10 +827,7 @@ fun NetStarApp() {
                         theme = currentTheme,
                         isFav = favoriteTitles.contains(m.title),
                         onToggleFav = { toggleFavorite(m.title) },
-                        onBack = {
-                            returningFromPlayer = true
-                            selectedMedia = null
-                        }
+                        onBack = goBack
                     )
                 }
             } else {
@@ -822,8 +837,7 @@ fun NetStarApp() {
                     systemLanguage = systemLanguage,
                     filterLanguage = filterLanguage,
                     activeBridgeLabel = activeBridge?.name ?: "Select",
-                    useDoh = useDoh,
-                    onToggleDoh = { useDoh = !useDoh },
+                    accountPhotoUri = accountPhotoUri,
                     onOpenVpn = { openVpnShortcut(context) },
                     onRefresh = {
                         refreshTrigger++
@@ -887,7 +901,7 @@ fun NetStarApp() {
             if (showBridgePicker) {
                 AlertDialog(
                     onDismissRequest = { showBridgePicker = false },
-                    containerColor = currentTheme.card,
+                    containerColor = Color(0xFF0D0D11),
                     title = { Text("Select Bridge", color = Color.White, fontWeight = FontWeight.Bold) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -950,7 +964,7 @@ fun NetStarApp() {
             }
 
             if (showSettings) {
-                var expandedFolder by remember { mutableStateOf("Account") }
+                var expandedFolder by remember { mutableStateOf("DoH") }
                 var inputM3u by remember { mutableStateOf(savedPlaylistUrl) }
                 var newBridgeName by remember { mutableStateOf("") }
                 var newBridgeUrl by remember { mutableStateOf("") }
@@ -963,18 +977,163 @@ fun NetStarApp() {
 
                 AlertDialog(
                     onDismissRequest = { showSettings = false },
-                    containerColor = currentTheme.card,
+                    containerColor = Color(0xFF0A0A0D),
                     title = { Text(tLabel(systemLanguage, "Settings"), color = Color.White, fontWeight = FontWeight.Bold) },
                     text = {
                         Column(
                             modifier = Modifier.verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // 7. Account & Sync (Phone <-> TV)
-                            SettingsFolderHeader("Account & Sync (Phone ↔ TV)", expandedFolder == "Account", currentTheme.accent) {
+                            // 1. DoH (First Place)
+                            SettingsFolderHeader("1. DoH (DNS over HTTPS)", expandedFolder == "DoH", currentTheme.accent) {
+                                expandedFolder = if (expandedFolder == "DoH") "" else "DoH"
+                            }
+                            if (expandedFolder == "DoH") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF14141A))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Enable Cloudflare DoH", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("Indian sites-kku OFF vachukkonga", color = Color.Gray, fontSize = 10.sp)
+                                    }
+                                    Switch(
+                                        checked = useDoh,
+                                        onCheckedChange = {
+                                            useDoh = it
+                                            prefs.edit().putBoolean("use_doh", it).apply()
+                                        }
+                                    )
+                                }
+                            }
+
+                            // 2. Themes
+                            SettingsFolderHeader("2. Themes (Dark Mode + 9 Colors)", expandedFolder == "Themes", currentTheme.accent) {
+                                expandedFolder = if (expandedFolder == "Themes") "" else "Themes"
+                            }
+                            if (expandedFolder == "Themes") {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    AppTheme.values().forEach { t ->
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(t.bg)
+                                                    .border(
+                                                        width = if (t == currentTheme) 3.dp else 2.dp,
+                                                        color = if (t == currentTheme) t.accent else Color.Gray,
+                                                        shape = CircleShape
+                                                    )
+                                                    .clickable {
+                                                        currentThemeName = t.name
+                                                        prefs.edit().putString("theme", t.name).apply()
+                                                    }
+                                            )
+                                            Text(t.label.split(" ").first(), color = Color.LightGray, fontSize = 9.sp)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. System Language
+                            SettingsFolderHeader("3. System Language", expandedFolder == "SysLang", currentTheme.accent) {
+                                expandedFolder = if (expandedFolder == "SysLang") "" else "SysLang"
+                            }
+                            if (expandedFolder == "SysLang") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("English", "Tamil", "Malayalam").forEach { lang ->
+                                        FilterChip(
+                                            selected = systemLanguage == lang,
+                                            onClick = {
+                                                systemLanguage = lang
+                                                prefs.edit().putString("sys_lang", lang).apply()
+                                            },
+                                            label = { Text(lang, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 4. Filter Language
+                            SettingsFolderHeader("4. Filter Language", expandedFolder == "FilterLang", currentTheme.accent) {
+                                expandedFolder = if (expandedFolder == "FilterLang") "" else "FilterLang"
+                            }
+                            if (expandedFolder == "FilterLang") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf("All", "Tamil", "Malayalam").forEach { lang ->
+                                        FilterChip(
+                                            selected = filterLanguage == lang,
+                                            onClick = {
+                                                filterLanguage = lang
+                                                prefs.edit().putString("filter_lang", lang).apply()
+                                            },
+                                            label = { Text(lang, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // 5. Account & Sync (5th Place + Photo Picker)
+                            SettingsFolderHeader("5. Account & Sync (Phone ↔ TV)", expandedFolder == "Account", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Account") "" else "Account"
                             }
                             if (expandedFolder == "Account") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1A1A22))
+                                            .border(2.dp, currentTheme.accent, CircleShape)
+                                            .clickable { photoPickerLauncher.launch(arrayOf("image/*")) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (accountPhotoUri.isNotBlank()) {
+                                            AsyncImage(
+                                                model = Uri.parse(accountPhotoUri),
+                                                contentDescription = "Profile Photo",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Icon(Icons.Default.Person, contentDescription = "Add Photo", tint = Color.White, modifier = Modifier.size(28.dp))
+                                        }
+                                    }
+                                    Column {
+                                        Button(
+                                            onClick = { photoPickerLauncher.launch(arrayOf("image/*")) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1F1F28)),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("Add / Change Photo", color = Color.White, fontSize = 11.sp)
+                                        }
+                                        if (accountPhotoUri.isNotBlank()) {
+                                            TextButton(
+                                                onClick = {
+                                                    accountPhotoUri = ""
+                                                    prefs.edit().remove("account_photo").apply()
+                                                },
+                                                contentPadding = PaddingValues(0.dp)
+                                            ) {
+                                                Text("Remove Photo", color = Color(0xFFFF4D6D), fontSize = 10.sp)
+                                            }
+                                        }
+                                    }
+                                }
+
                                 OutlinedTextField(
                                     value = inputAccName,
                                     onValueChange = { inputAccName = it },
@@ -1040,74 +1199,8 @@ fun NetStarApp() {
                                 }
                             }
 
-                            SettingsFolderHeader("1. Themes (Dark Mode + 9 Colors)", expandedFolder == "Themes", currentTheme.accent) {
-                                expandedFolder = if (expandedFolder == "Themes") "" else "Themes"
-                            }
-                            if (expandedFolder == "Themes") {
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    AppTheme.values().forEach { t ->
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(t.bg)
-                                                    .border(
-                                                        width = if (t == currentTheme) 3.dp else 2.dp,
-                                                        color = if (t == currentTheme) t.accent else Color.Gray,
-                                                        shape = CircleShape
-                                                    )
-                                                    .clickable {
-                                                        currentThemeName = t.name
-                                                        prefs.edit().putString("theme", t.name).apply()
-                                                    }
-                                            )
-                                            Text(t.label.split(" ").first(), color = Color.LightGray, fontSize = 9.sp)
-                                        }
-                                    }
-                                }
-                            }
-
-                            SettingsFolderHeader("2. System Language", expandedFolder == "SysLang", currentTheme.accent) {
-                                expandedFolder = if (expandedFolder == "SysLang") "" else "SysLang"
-                            }
-                            if (expandedFolder == "SysLang") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("English", "Tamil", "Malayalam").forEach { lang ->
-                                        FilterChip(
-                                            selected = systemLanguage == lang,
-                                            onClick = {
-                                                systemLanguage = lang
-                                                prefs.edit().putString("sys_lang", lang).apply()
-                                            },
-                                            label = { Text(lang, fontSize = 11.sp) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            SettingsFolderHeader("3. Filter Language", expandedFolder == "FilterLang", currentTheme.accent) {
-                                expandedFolder = if (expandedFolder == "FilterLang") "" else "FilterLang"
-                            }
-                            if (expandedFolder == "FilterLang") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    listOf("All", "Tamil", "Malayalam").forEach { lang ->
-                                        FilterChip(
-                                            selected = filterLanguage == lang,
-                                            onClick = {
-                                                filterLanguage = lang
-                                                prefs.edit().putString("filter_lang", lang).apply()
-                                            },
-                                            label = { Text(lang, fontSize = 11.sp) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            SettingsFolderHeader("4. Player Engine", expandedFolder == "Player", currentTheme.accent) {
+                            // 6. Player Engine
+                            SettingsFolderHeader("6. Player Engine", expandedFolder == "Player", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Player") "" else "Player"
                             }
                             if (expandedFolder == "Player") {
@@ -1121,7 +1214,7 @@ fun NetStarApp() {
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(if (playerMode == code) currentTheme.accent.copy(alpha = 0.2f) else currentTheme.bg)
+                                                .background(if (playerMode == code) currentTheme.accent.copy(alpha = 0.2f) else Color(0xFF14141A))
                                                 .clickable {
                                                     playerMode = code
                                                     prefs.edit().putString("player_mode", code).apply()
@@ -1139,7 +1232,8 @@ fun NetStarApp() {
                                 }
                             }
 
-                            SettingsFolderHeader("5. Bridges & Live TV Playlist", expandedFolder == "Sources", currentTheme.accent) {
+                            // 7. Bridges & Live TV Playlist
+                            SettingsFolderHeader("7. Bridges & Live TV Playlist", expandedFolder == "Sources", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "Sources") "" else "Sources"
                             }
                             if (expandedFolder == "Sources") {
@@ -1176,7 +1270,7 @@ fun NetStarApp() {
 
                                 savedBridges.forEach { b ->
                                     Row(
-                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(currentTheme.bg).padding(8.dp),
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF14141A)).padding(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
@@ -1202,7 +1296,7 @@ fun NetStarApp() {
                                 OutlinedTextField(
                                     value = inputM3u,
                                     onValueChange = { inputM3u = it },
-                                    placeholder = { Text("Live TV .m3u URL", fontSize = 12.sp) },
+                                    placeholder = { Text("Live TV .m3u URLs (comma separated)", fontSize = 12.sp) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -1224,7 +1318,8 @@ fun NetStarApp() {
                                 }
                             }
 
-                            SettingsFolderHeader("6. Play Direct Video URL", expandedFolder == "DirectUrl", currentTheme.accent) {
+                            // 8. Play Direct Video URL
+                            SettingsFolderHeader("8. Play Direct Video URL", expandedFolder == "DirectUrl", currentTheme.accent) {
                                 expandedFolder = if (expandedFolder == "DirectUrl") "" else "DirectUrl"
                             }
                             if (expandedFolder == "DirectUrl") {
@@ -1297,7 +1392,7 @@ fun SettingsFolderHeader(title: String, isExpanded: Boolean, accent: Color, onCl
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.06f))
+            .background(Color(0xFF16161C))
             .clickable { onClick() }
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1319,8 +1414,7 @@ fun NetStarHomeScreen(
     systemLanguage: String,
     filterLanguage: String,
     activeBridgeLabel: String,
-    useDoh: Boolean,
-    onToggleDoh: () -> Unit,
+    accountPhotoUri: String,
     onOpenVpn: () -> Unit,
     onRefresh: () -> Unit,
     onOpenBridgePicker: () -> Unit,
@@ -1382,8 +1476,14 @@ fun NetStarHomeScreen(
 
     val mainContent: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.fillMaxSize().padding(if (isTv) 16.dp else 12.dp)) {
+            // Single Unified Top Bar Container
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF121218))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1392,13 +1492,15 @@ fun NetStarHomeScreen(
                         painter = painterResource(id = R.drawable.netstar_logo),
                         contentDescription = "Logo",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(if (isTv) 42.dp else 38.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, theme.accent, RoundedCornerShape(8.dp))
+                        modifier = (if (isTv) Modifier.width(68.dp).height(38.dp) else Modifier.size(36.dp))
+                            .clip(RoundedCornerShape(8.dp))
+                            .border(1.dp, theme.accent, RoundedCornerShape(8.dp))
                     )
                     if (isTv) {
                         Text(
                             text = tLabel(systemLanguage, selectedTab),
                             color = Color.White,
-                            fontSize = 18.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -1408,46 +1510,43 @@ fun NetStarHomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(
-                        onClick = onOpenVpn,
-                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
-                    ) {
+                    IconButton(onClick = onOpenVpn, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.VpnKey, contentDescription = "VPN", tint = theme.accent, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
-                    ) {
+                    IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
-                    Button(
-                        onClick = { onToggleDoh() },
-                        colors = ButtonDefaults.buttonColors(containerColor = if (useDoh) Color(0xFF059669) else theme.card),
+                    TextButton(
+                        onClick = onOpenBridgePicker,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.height(34.dp)
                     ) {
-                        Text(if (useDoh) "DoH ON" else "DoH", color = Color.White, fontSize = 10.sp)
+                        Text(activeBridgeLabel.take(10), color = Color.White, fontSize = 11.sp, maxLines = 1)
                     }
-                    Button(
-                        onClick = onOpenBridgePicker,
-                        colors = ButtonDefaults.buttonColors(containerColor = theme.card),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        modifier = Modifier.height(34.dp).border(1.dp, theme.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                    // Account Avatar (Replaces DoH) -> Opens Settings
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF1E1E28))
+                            .border(1.5.dp, theme.accent, CircleShape)
+                            .clickable { onOpenSettings() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(activeBridgeLabel.take(8), color = Color.White, fontSize = 10.sp, maxLines = 1)
-                    }
-                    if (!isTv) {
-                        IconButton(
-                            onClick = onOpenSettings,
-                            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(8.dp)).background(theme.card)
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = "Settings", tint = theme.accent, modifier = Modifier.size(18.dp))
+                        if (accountPhotoUri.isNotBlank()) {
+                            AsyncImage(
+                                model = Uri.parse(accountPhotoUri),
+                                contentDescription = "Account",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(Icons.Default.Person, contentDescription = "Account", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
 
-            // Continue Watching Row
             if (continueWatching.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text("Continue Watching", color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -1639,7 +1738,6 @@ fun MediaCard(
             } else {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, tint = theme.accent, modifier = Modifier.size(34.dp).align(Alignment.Center))
             }
-            // Favorite Heart Icon visible on BOTH Phone and TV
             IconButton(
                 onClick = onToggleFav,
                 modifier = Modifier
@@ -1703,7 +1801,6 @@ fun NetStarExoPlayerScreen(
     var audioTracks by remember { mutableStateOf<List<Pair<String, TrackSelectionOverride>>>(emptyList()) }
     var statusText by remember { mutableStateOf("Live TV (ExoPlayer)...") }
 
-    var showControls by remember { mutableStateOf(true) }
     var isPlayingState by remember { mutableStateOf(true) }
     val focusRequester = remember { FocusRequester() }
     val sourcesBtnFocus = remember { FocusRequester() }
@@ -1745,19 +1842,12 @@ fun NetStarExoPlayerScreen(
             }
     }
 
-    LaunchedEffect(showControls) {
-        if (showControls) {
-            delay(100)
+    LaunchedEffect(isPlayingState) {
+        delay(80)
+        if (!isPlayingState) {
             try { sourcesBtnFocus.requestFocus() } catch (_: Exception) {}
         } else {
             try { focusRequester.requestFocus() } catch (_: Exception) {}
-        }
-    }
-
-    LaunchedEffect(showControls, isPlayingState) {
-        if (showControls && isPlayingState) {
-            delay(4000)
-            showControls = false
         }
     }
 
@@ -1792,7 +1882,6 @@ fun NetStarExoPlayerScreen(
             exoPlayer.play()
             isPlayingState = true
         }
-        showControls = true
     }
 
     Box(
@@ -1802,11 +1891,20 @@ fun NetStarExoPlayerScreen(
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown && !showControls &&
-                    (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
-                ) {
-                    togglePlayPause()
-                    true
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.Back, Key.Escape -> {
+                            onBack()
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter -> {
+                            if (isPlayingState) {
+                                togglePlayPause()
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
                 } else false
             }
             .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {
@@ -1814,7 +1912,15 @@ fun NetStarExoPlayerScreen(
             }
     ) {
         AndroidView(
-            factory = { ctx -> PlayerView(ctx).apply { player = exoPlayer; useController = false; this.resizeMode = resizeMode } },
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    isClickable = false
+                    isFocusable = false
+                    this.resizeMode = resizeMode
+                }
+            },
             update = { it.resizeMode = resizeMode },
             modifier = Modifier.fillMaxSize()
         )
@@ -1827,9 +1933,10 @@ fun NetStarExoPlayerScreen(
             )
         }
 
-        if (showControls) {
+        // Overlay ONLY visible when PAUSED
+        if (!isPlayingState) {
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
@@ -1837,14 +1944,19 @@ fun NetStarExoPlayerScreen(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.65f)).padding(8.dp).horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.75f)).padding(8.dp).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TvFocusButton(
-                    text = "Sources",
+                    text = "Play",
                     theme = theme,
                     modifier = Modifier.focusRequester(sourcesBtnFocus),
+                    onClick = { togglePlayPause() }
+                )
+                TvFocusButton(
+                    text = "Sources",
+                    theme = theme,
                     onClick = { showSourcesDialog = true }
                 )
                 TvFocusButton(
@@ -1905,12 +2017,12 @@ fun NetStarExoPlayerScreen(
         if (showSourcesDialog) {
             AlertDialog(
                 onDismissRequest = { showSourcesDialog = false },
-                containerColor = theme.card,
+                containerColor = Color(0xFF0D0D11),
                 title = { Text("Select Source", color = Color.White) },
                 text = {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         availableSources.forEach { src ->
-                            TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false }, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false; isPlayingState = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text(src.name, color = if (src.url == currentSourceUrl) theme.accent else Color.White)
                             }
                         }
@@ -1922,7 +2034,7 @@ fun NetStarExoPlayerScreen(
         if (showQualityDialog) {
             AlertDialog(
                 onDismissRequest = { showQualityDialog = false },
-                containerColor = theme.card,
+                containerColor = Color(0xFF0D0D11),
                 title = { Text("Video Quality", color = Color.White) },
                 text = {
                     Column {
@@ -1942,7 +2054,7 @@ fun NetStarExoPlayerScreen(
         if (showAudioDialog) {
             AlertDialog(
                 onDismissRequest = { showAudioDialog = false },
-                containerColor = theme.card,
+                containerColor = Color(0xFF0D0D11),
                 title = { Text("Audio Track", color = Color.White) },
                 text = {
                     Column {
@@ -1982,10 +2094,9 @@ fun NetStarLibVlcPlayerScreen(
     var showAudioDialog by remember { mutableStateOf(false) }
     var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
 
-    var showControls by remember { mutableStateOf(true) }
     var isPlayingState by remember { mutableStateOf(true) }
     val focusRequester = remember { FocusRequester() }
-    val sourcesBtnFocus = remember { FocusRequester() }
+    val playBtnFocus = remember { FocusRequester() }
 
     val libVlc = remember { LibVLC(context, arrayListOf("--network-caching=2000", "--http-reconnect", "--avcodec-fast")) }
     val vlcPlayer = remember(libVlc) { VlcMediaPlayer(libVlc) }
@@ -2003,19 +2114,12 @@ fun NetStarLibVlcPlayerScreen(
         isPlayingState = true
     }
 
-    LaunchedEffect(showControls) {
-        if (showControls) {
-            delay(100)
-            try { sourcesBtnFocus.requestFocus() } catch (_: Exception) {}
+    LaunchedEffect(isPlayingState) {
+        delay(80)
+        if (!isPlayingState) {
+            try { playBtnFocus.requestFocus() } catch (_: Exception) {}
         } else {
             try { focusRequester.requestFocus() } catch (_: Exception) {}
-        }
-    }
-
-    LaunchedEffect(showControls, isPlayingState) {
-        if (showControls && isPlayingState) {
-            delay(4000)
-            showControls = false
         }
     }
 
@@ -2044,7 +2148,6 @@ fun NetStarLibVlcPlayerScreen(
             vlcPlayer.play()
             isPlayingState = true
         }
-        showControls = true
     }
 
     Box(
@@ -2054,11 +2157,20 @@ fun NetStarLibVlcPlayerScreen(
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown && !showControls &&
-                    (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter)
-                ) {
-                    togglePlayPause()
-                    true
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.Back, Key.Escape -> {
+                            onBack()
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter -> {
+                            if (isPlayingState) {
+                                togglePlayPause()
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
                 } else false
             }
             .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {
@@ -2066,7 +2178,16 @@ fun NetStarLibVlcPlayerScreen(
             }
     ) {
         AndroidView(
-            factory = { ctx -> VLCVideoLayout(ctx).also { vlcPlayer.attachViews(it, null, false, false) } },
+            factory = { ctx ->
+                VLCVideoLayout(ctx).apply {
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    if (!vlcPlayer.vlcVout.areViewsAttached()) {
+                        vlcPlayer.attachViews(this, null, false, false)
+                    }
+                }
+            },
             update = { vlcPlayer.videoScale = scaleMode },
             modifier = Modifier.fillMaxSize()
         )
@@ -2079,9 +2200,10 @@ fun NetStarLibVlcPlayerScreen(
             )
         }
 
-        if (showControls) {
+        // Overlay ONLY visible when PAUSED
+        if (!isPlayingState) {
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 8.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White) }
@@ -2089,14 +2211,19 @@ fun NetStarLibVlcPlayerScreen(
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.65f)).padding(8.dp).horizontalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.75f)).padding(8.dp).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TvFocusButton(
+                    text = "Play",
+                    theme = theme,
+                    modifier = Modifier.focusRequester(playBtnFocus),
+                    onClick = { togglePlayPause() }
+                )
+                TvFocusButton(
                     text = "Sources",
                     theme = theme,
-                    modifier = Modifier.focusRequester(sourcesBtnFocus),
                     onClick = { showSourcesDialog = true }
                 )
                 TvFocusButton(
@@ -2136,12 +2263,12 @@ fun NetStarLibVlcPlayerScreen(
         if (showSourcesDialog) {
             AlertDialog(
                 onDismissRequest = { showSourcesDialog = false },
-                containerColor = theme.card,
+                containerColor = Color(0xFF0D0D11),
                 title = { Text("Select Source", color = Color.White) },
                 text = {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         availableSources.forEach { src ->
-                            TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false }, modifier = Modifier.fillMaxWidth()) {
+                            TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false; isPlayingState = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text(src.name, color = if (src.url == currentSourceUrl) theme.accent else Color.White)
                             }
                         }
@@ -2153,7 +2280,7 @@ fun NetStarLibVlcPlayerScreen(
         if (showAudioDialog) {
             AlertDialog(
                 onDismissRequest = { showAudioDialog = false },
-                containerColor = theme.card,
+                containerColor = Color(0xFF0D0D11),
                 title = { Text("Audio Track", color = Color.White) },
                 text = {
                     Column {
