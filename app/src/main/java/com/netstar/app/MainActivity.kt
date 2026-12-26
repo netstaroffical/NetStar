@@ -535,14 +535,18 @@ fun TvFocusButton(
 @Composable
 fun SplashVideoScreen(isTv: Boolean, onFinished: () -> Unit) {
     val context = LocalContext.current
-    val rawResId = remember {
-        context.resources.getIdentifier("splash_video", "raw", context.packageName)
-    }
-
+    val rawResId = remember(isTv) {
+    val tvId = if (isTv) {
+        context.resources.getIdentifier("splash_video_tv", "raw", context.packageName)
+    } else 0
+    if (tvId != 0) tvId
+    else context.resources.getIdentifier("splash_video", "raw", context.packageName)
+}
     if (rawResId == 0) {
         LaunchedEffect(Unit) { onFinished() }
         return
     }
+
 
     val splashPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
