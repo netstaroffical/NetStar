@@ -613,8 +613,8 @@ fun NetStarApp() {
 
     var savedPlaylistUrl by remember {
         mutableStateOf(
-            prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,"https://iptv-org.github.io/iptv/categories/kids.m3u"
-            ) ?: "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,"https://iptv-org.github.io/iptv/categories/kids.m3u"
+            prefs.getString("m3u_url", "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,https://iptv-org.github.io/iptv/categories/kids.m3u"
+            ) ?: "https://iptv-org.github.io/iptv/languages/tam.m3u,https://iptv-org.github.io/iptv/languages/mal.m3u,https://iptv-org.github.io/iptv/categories/kids.m3u"
         )
     }
 
