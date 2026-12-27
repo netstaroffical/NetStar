@@ -319,6 +319,7 @@ fun NetStarHomeScreen(
         "Downloads" -> downloadedList
         "Kids" -> allOriginalItems.filter { it.category == "Live TV" && it.catalogName == "Kids" }
         "Favorite" -> allOriginalItems.filter { favoriteTitles.contains(it.title) }
+        "Web Series" -> allOriginalItems.filter { it.bridgeType == "series" }
         "Live TV" -> allOriginalItems.filter { item ->
             item.category == "Live TV" && when (selectedCatalog) {
                 "All" -> true
@@ -330,7 +331,7 @@ fun NetStarHomeScreen(
             }
         }
         "Movies" -> allOriginalItems.filter { item ->
-            val matchesTab = item.category == "Movies"
+            val matchesTab = item.category == "Movies" && item.bridgeType != "series"
             val matchesCat = selectedCatalog == "All" || item.catalogName == selectedCatalog
             val matchesLang = filterLanguage == "All" || item.language == "All" || item.language == filterLanguage
             matchesTab && matchesCat && matchesLang
@@ -360,12 +361,13 @@ fun NetStarHomeScreen(
         }
     }
 
+    // Replaced Search tab with Web Series tab on both Phone & TV
     val navItems = if (isTv) {
         listOf(
             Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
             Triple("Kids", Icons.Default.ChildCare, tLabel(systemLanguage, "Kids")),
             Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
-            Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
+            Triple("Web Series", Icons.Default.Tv, "Web Series"),
             Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
             Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
         )
@@ -373,7 +375,7 @@ fun NetStarHomeScreen(
         listOf(
             Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
             Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
-            Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
+            Triple("Web Series", Icons.Default.Tv, "Web Series"),
             Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
             Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
         )
@@ -423,6 +425,10 @@ fun NetStarHomeScreen(
                     IconButton(onClick = onOpenVpn, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.VpnKey, contentDescription = "VPN", tint = theme.accent, modifier = Modifier.size(18.dp))
                     }
+                    // Search Icon moved to Top Bar right next to VPN Key Icon
+                    IconButton(onClick = { onSelectTab("Search") }, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
                     IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
@@ -461,7 +467,7 @@ fun NetStarHomeScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = onSearchQueryChange,
-                    placeholder = { Text("Search Live TV, Movies, Series...", fontSize = 13.sp) },
+                    placeholder = { Text("Search Live TV, Movies, Web Series...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = theme.accent) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -523,7 +529,7 @@ fun NetStarHomeScreen(
                         }
                         if (searchSeries.isNotEmpty()) {
                             item {
-                                Text("Series (${searchSeries.size})", color = theme.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("Web Series (${searchSeries.size})", color = theme.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(6.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     items(searchSeries) { item ->
@@ -588,7 +594,7 @@ fun NetStarHomeScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (continueWatching.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
+                        if (continueWatching.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies" || selectedTab == "Web Series")) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Column {
                                     Text("Continue Watching", color = theme.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
