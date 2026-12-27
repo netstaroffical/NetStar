@@ -103,7 +103,7 @@ fun NetStarApp() {
     var savedBridges by remember {
         val saved = prefs.getStringSet("bridges_v4", null)
         val initial = if (saved == null) {
-            listOf(BridgeSource("Cinemeta (Movies)", "https://v3-cinemeta.strem.io/manifest.json"))
+            listOf(BridgeSource("Main", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
         } else {
             saved.mapNotNull {
                 val parts = it.split("||")
