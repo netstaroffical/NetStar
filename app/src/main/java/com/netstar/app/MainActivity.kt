@@ -388,7 +388,9 @@ fun NetStarApp() {
                                         isSeriesLoading = false
                                     }
                                 }
-                            } else if (item.streamUrl.isNotBlank()) {
+                            }                         onPlay = { item, index ->
+                            lastFocusedIndex = index
+                            if (item.streamUrl.isNotBlank()) {
                                 addToContinueWatching(item)
                                 if (playerMode == "EXTERNAL") {
                                     openInExternalPlayer(context, item.streamUrl, item.title)
@@ -398,24 +400,43 @@ fun NetStarApp() {
                             } else if (item.bridgeId != null && item.bridgeType != null) {
                                 val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                                 if (sourceBridgeUrl != null) {
-                                    Toast.makeText(context, "Fetching sources...", Toast.LENGTH_SHORT).show()
-                                    scope.launch {
-                                        val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
-                                        if (streams.isNotEmpty()) {
-                                            val playable = item.copy(streamUrl = streams.first().url, sources = streams)
-                                            addToContinueWatching(playable)
-                                            if (playerMode == "EXTERNAL") {
-                                                openInExternalPlayer(context, streams.first().url, item.title)
+                                    if (item.bridgeType == "series") {
+                                        selectedSeries = item
+                                        seriesEpisodes = emptyList()
+                                        isSeriesLoading = true
+                                        scope.launch {
+                                            seriesEpisodes = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
+                                            isSeriesLoading = false
+                                        }
+                                    } else {
+                                        Toast.makeText(context, "Loading...", Toast.LENGTH_SHORT).show()
+                                        scope.launch {
+                                            val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
+                                            if (streams.isNotEmpty()) {
+                                                val playable = item.copy(streamUrl = streams.first().url, sources = streams)
+                                                addToContinueWatching(playable)
+                                                if (playerMode == "EXTERNAL") {
+                                                    openInExternalPlayer(context, streams.first().url, item.title)
+                                                } else {
+                                                    selectedMedia = playable
+                                                }
                                             } else {
-                                                selectedMedia = playable
+                                                // Fallback: Check if it is a Web Series under movie catalog
+                                                val eps = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
+                                                if (eps.isNotEmpty()) {
+                                                    selectedSeries = item.copy(bridgeType = "series")
+                                                    seriesEpisodes = eps
+                                                    isSeriesLoading = false
+                                                } else {
+                                                    Toast.makeText(context, "No stream link.", Toast.LENGTH_LONG).show()
+                                                }
                                             }
-                                        } else {
-                                            Toast.makeText(context, "Stream link illa. Settings-la stream bridge add pannunga.", Toast.LENGTH_LONG).show()
                                         }
                                     }
                                 }
                             }
                         }
+
                     )
                 }
             }
