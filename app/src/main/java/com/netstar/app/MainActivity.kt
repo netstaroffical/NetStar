@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
 import android.widget.Toast
@@ -37,7 +38,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.net.toUri
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -103,7 +103,7 @@ fun NetStarApp() {
     var savedBridges by remember {
         val saved = prefs.getStringSet("bridges_v4", null)
         val initial = if (saved == null) {
-            listOf(BridgeSource("Main", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
+            listOf(BridgeSource("Main (Movies)", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
         } else {
             saved.mapNotNull {
                 val parts = it.split("||")
@@ -261,7 +261,13 @@ fun NetStarApp() {
         return
     }
 
-    MaterialTheme(colorScheme = darkColorScheme(primary = currentTheme.accent, background = currentTheme.bg, surface = currentTheme.card)) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = currentTheme.accent,
+            background = currentTheme.bg,
+            surface = currentTheme.card
+        )
+    ) {
         Surface(modifier = Modifier.fillMaxSize(), color = currentTheme.bg) {
             when {
                 selectedMedia != null -> {
@@ -373,23 +379,6 @@ fun NetStarApp() {
                         isLoading = isLoading,
                         onPlay = { item, index ->
                             lastFocusedIndex = index
-                            val isLikelySeries = item.bridgeType == "series" ||
-                                item.catalogName.contains("series", ignoreCase = true) ||
-                                item.catalogName.contains("show", ignoreCase = true)
-
-                            if (isLikelySeries && item.bridgeId != null) {
-                                val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
-                                if (sourceBridgeUrl != null) {
-                                    selectedSeries = item
-                                    seriesEpisodes = emptyList()
-                                    isSeriesLoading = true
-                                    scope.launch {
-                                        seriesEpisodes = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
-                                        isSeriesLoading = false
-                                    }
-                                }
-                            } else {                      
-                          
                             if (item.streamUrl.isNotBlank()) {
                                 addToContinueWatching(item)
                                 if (playerMode == "EXTERNAL") {
@@ -397,7 +386,7 @@ fun NetStarApp() {
                                 } else {
                                     selectedMedia = item
                                 }
-                            } else if  (item.bridgeId != null && item.bridgeType != null) {
+                            } else if (item.bridgeId != null && item.bridgeType != null) {
                                 val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                                 if (sourceBridgeUrl != null) {
                                     if (item.bridgeType == "series") {
@@ -421,14 +410,13 @@ fun NetStarApp() {
                                                     selectedMedia = playable
                                                 }
                                             } else {
-                                                // Fallback: Check if it is a Web Series under movie catalog
                                                 val eps = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
                                                 if (eps.isNotEmpty()) {
                                                     selectedSeries = item.copy(bridgeType = "series")
                                                     seriesEpisodes = eps
                                                     isSeriesLoading = false
                                                 } else {
-                                                    Toast.makeText(context, "No stream link.", Toast.LENGTH_LONG).show()
+                                                    Toast.makeText(context, "Stream link illa.", Toast.LENGTH_LONG).show()
                                                 }
                                             }
                                         }
@@ -436,7 +424,6 @@ fun NetStarApp() {
                                 }
                             }
                         }
-
                     )
                 }
             }
@@ -641,7 +628,7 @@ fun NetStarApp() {
                                     ) {
                                         if (accountPhotoUri.isNotBlank()) {
                                             AsyncImage(
-                                                model = accountPhotoUri.toUri(),
+                                                model = Uri.parse(accountPhotoUri),
                                                 contentDescription = "Profile Photo",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -898,7 +885,7 @@ fun NetStarApp() {
                                                 selectedMedia = m
                                                 showSettings = false
                                             } else {
-                                                Toast.makeText(context, "Valid http/https URL podunga.", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, "Valid http/https URL.", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
