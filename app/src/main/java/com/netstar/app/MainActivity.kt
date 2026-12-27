@@ -2745,9 +2745,9 @@ fun NetStarLibVlcPlayerScreen(
                     libVlc.release()
                 } catch (_: Exception) {}
             }
-        }
+        }    
 
-
+   }    
     fun togglePlayPause() {
         if (vlcPlayer.isPlaying) {
             vlcPlayer.pause()
