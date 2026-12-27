@@ -339,48 +339,52 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
         }
     }
 }
-
-suspend fun fetchSeriesEpisodes(rawBaseUrl: String, seriesId: String, useDoh: Boolean): List<SeriesEpisode> {
+suspend fun fetchSeriesEpisodes(rawBaseUrl: String, rawSeriesId: String, useDoh: Boolean): List<SeriesEpisode> {
     return withContext(Dispatchers.IO) {
         try {
             val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
+            val baseId = rawSeriesId.substringBefore(":")
             val client = createOkHttpClient(useDoh)
-            val metaUrl = "$cleanBase/meta/series/$seriesId.json"
-            val req = Request.Builder().url(metaUrl).header("User-Agent", "Mozilla/5.0").build()
-            val res = client.newCall(req).execute()
-            val body = res.body?.string() ?: return@withContext emptyList()
-            val meta = JSONObject(body).optJSONObject("meta") ?: return@withContext emptyList()
-            val videos = meta.optJSONArray("videos") ?: return@withContext emptyList()
+            val endpoints = listOf(
+                "$cleanBase/meta/series/$baseId.json",
+                "$cleanBase/meta/movie/$baseId.json",
+                "$cleanBase/meta/series/$rawSeriesId.json"
+            )
+            for (metaUrl in endpoints) {
+                try {
+                    val req = Request.Builder().url(metaUrl).header("User-Agent", "Mozilla/5.0").build()
+                    val res = client.newCall(req).execute()
+                    val body = res.body?.string() ?: continue
+                    val meta = JSONObject(body).optJSONObject("meta") ?: continue
+                    val videos = meta.optJSONArray("videos") ?: continue
+                    if (videos.length() == 0) continue
 
-            val list = mutableListOf<SeriesEpisode>()
-            for (i in 0 until videos.length()) {
-                val v = videos.getJSONObject(i)
-                val id = v.optString("id", "")
-                if (id.isBlank()) continue
-                val season = v.optInt("season", 1).coerceAtLeast(1)
-                val episode = v.optInt("episode", i + 1).coerceAtLeast(1)
-                val title = v.optString("title", "").ifBlank { v.optString("name", "Episode $episode") }
-                val released = v.optString("released", "").take(10)
-                val overview = v.optString("overview", "").ifBlank { v.optString("description", "") }
-                val thumb = v.optString("thumbnail", "").ifBlank { null }
-                list.add(
-                    SeriesEpisode(
-                        id = id,
-                        title = title,
-                        season = season,
-                        episode = episode,
-                        released = released,
-                        overview = overview,
-                        thumbnail = thumb
-                    )
-                )
+                    val list = mutableListOf<SeriesEpisode>()
+                    for (i in 0 until videos.length()) {
+                        val v = videos.getJSONObject(i)
+                        val id = v.optString("id", "")
+                        if (id.isBlank()) continue
+                        val season = v.optInt("season", 1).coerceAtLeast(1)
+                        val episode = v.optInt("episode", i + 1).coerceAtLeast(1)
+                        val title = v.optString("title", "").ifBlank { v.optString("name", "Episode $episode") }
+                        val released = v.optString("released", "").take(10)
+                        val overview = v.optString("overview", "").ifBlank { v.optString("description", "") }
+                        val thumb = v.optString("thumbnail", "").ifBlank { null }
+                        list.add(SeriesEpisode(id, title, season, episode, released, overview, thumb))
+                    }
+                    if (list.isNotEmpty()) {
+                        return@withContext list.sortedWith(compareBy({ it.season }, { it.episode }))
+                    }
+                } catch (_: Exception) {}
             }
-            list.sortedWith(compareBy({ it.season }, { it.episode }))
+            emptyList()
         } catch (e: Exception) {
             emptyList()
         }
     }
 }
+
+
 
 suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, useDoh: Boolean): List<StreamSource> {
     return withContext(Dispatchers.IO) {
@@ -1002,16 +1006,38 @@ fun NetStarApp() {
                         isLoading = isLoading,
                         onPlay = { item, index ->
                             lastFocusedIndex = index
-                            if (item.bridgeType == "series" && item.bridgeId != null) {
+                                                        val isSeriesCandidate = item.bridgeId != null && (
+                                item.bridgeType == "series" ||
+                                item.bridgeId.contains(":") ||
+                                item.catalogName.contains("series", true) ||
+                                item.catalogName.contains("show", true)
+                            )
+                            if (isSeriesCandidate && item.bridgeId != null) {
                                 val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                                 if (sourceBridgeUrl != null) {
                                     selectedSeries = item
                                     seriesEpisodes = emptyList()
                                     isSeriesLoading = true
                                     scope.launch {
-                                        seriesEpisodes = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
-                                        isSeriesLoading = false
+                                        val eps = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
+                                        if (eps.isNotEmpty()) {
+                                            seriesEpisodes = eps
+                                            isSeriesLoading = false
+                                        } else {
+                                            selectedSeries = null
+                                            isSeriesLoading = false
+                                            val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType ?: "movie", item.bridgeId, useDoh)
+                                            if (streams.isNotEmpty()) {
+                                                val playable = item.copy(streamUrl = streams.first().url, sources = streams)
+                                                addToContinueWatching(playable)
+                                                selectedMedia = playable
+                                            } else {
+                                                Toast.makeText(context, "Stream link illa.", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
                                     }
+                                
+
                                 }
                             } else if (item.streamUrl.isNotBlank()) {
                                 addToContinueWatching(item)
@@ -2709,14 +2735,18 @@ fun NetStarLibVlcPlayerScreen(
                 VlcMediaPlayer.Event.EncounteredError -> statusText = "Error! Try SW or External."
             }
         }
-        onDispose {
+                onDispose {
             vlcPlayer.setEventListener(null)
-            vlcPlayer.stop()
             vlcPlayer.detachViews()
-            vlcPlayer.release()
-            libVlc.release()
+            kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+                try {
+                    vlcPlayer.stop()
+                    vlcPlayer.release()
+                    libVlc.release()
+                } catch (_: Exception) {}
+            }
         }
-    }
+
 
     fun togglePlayPause() {
         if (vlcPlayer.isPlaying) {
