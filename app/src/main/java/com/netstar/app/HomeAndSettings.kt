@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 
 fun downloadVideo(context: Context, media: MediaContent) {
     if (!media.streamUrl.endsWith(".mp4", ignoreCase = true)) {
-        Toast.makeText(context, "Direct .mp4 links mattum download panna mudiyum.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Direct .mp4 links only.", Toast.LENGTH_SHORT).show()
         return
     }
     try {
@@ -319,7 +319,12 @@ fun NetStarHomeScreen(
         "Downloads" -> downloadedList
         "Kids" -> allOriginalItems.filter { it.category == "Live TV" && it.catalogName == "Kids" }
         "Favorite" -> allOriginalItems.filter { favoriteTitles.contains(it.title) }
-        "Web Series" -> allOriginalItems.filter { it.bridgeType == "series" }
+        "Web Series" -> allOriginalItems.filter {
+    it.bridgeType == "series" ||
+    it.catalogName.contains("series", true) ||
+    it.catalogName.contains("show", true)
+}
+
         "Live TV" -> allOriginalItems.filter { item ->
             item.category == "Live TV" && when (selectedCatalog) {
                 "All" -> true
