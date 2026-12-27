@@ -204,81 +204,6 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
             val catalogNames = mutableListOf<String>()
             val results = mutableListOf<MediaContent>()
 
-            val maxCatalogs = minOf(catalogs.length(), 18)
-            for (i in 0 until maxCatalogs) {
-                val cat = catalogs.getJSONObject(i)
-                val type = cat.optString("type", "movie")
-                val id = cat.optString("id", "")
-                val catName = cat.optString("name", id).ifBlank { type.uppercase() }
-                if (id.isBlank()) continue
-                if (!type.equals("tv", true) && !type.equals("channel", true) && !catalogNames.contains(catName)) {
-                    catalogNames.add(catName)
-                }
-
-                val catUrl = "$cleanBase/catalog/$type/$id.json"
-                val catReq = Request.Builder()
-                    .url(catUrl)
-                    .header("User-Agent", "Mozilla/5.0")
-                    .build()
-                val catRes = client.newCall(catReq).execute()
-                val catBody = catRes.body?.string() ?: continue
-                val metas = JSONObject(catBody).optJSONArray("metas") ?: continue
-
-                val limit = minOf(metas.length(), 30)
-                for (j in 0 until limit) {
-                    val m = metas.getJSONObject(j)
-                    val title = m.optString("name", "Untitled")
-                    val itemId = m.optString("id", "")
-                    val poster = m.optString("poster", "").ifBlank { m.optString("logo", "") }.ifBlank { null }
-                    if (itemId.isBlank()) continue
-
-                    val isLiveBridge = type.equals("tv", true) || type.equals("channel", true)
-                    val category = if (isLiveBridge) "Live TV" else "Movies"
-                    val mappedCatalog = if (isLiveBridge) "Others" else catName
-                    val lang = when {
-                        title.contains("tamil", true) || catName.contains("tamil", true) -> "Tamil"
-                        title.contains("malayalam", true) || catName.contains("malayalam", true) -> "Malayalam"
-                        else -> "All"
-                    }
-                    results.add(
-                        MediaContent(
-                            title = title,
-                            category = category,
-                            catalogName = mappedCatalog,
-                            language = lang,
-                            info = "",
-                            iconUrl = poster,
-                            streamUrl = "",
-                            bridgeId = itemId,
-                            bridgeType = type.lowercase(Locale.ROOT),
-                            bridgeUrl = rawBaseUrl
-                        )
-                    )
-                }
-            }
-            catalogNames to results
-        } catch (e: Exception) {
-            emptyList<String>() to emptyList()
-        }
-    }
-}
-
-suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<String>, List<MediaContent>> {
-    return withContext(Dispatchers.IO) {
-        try {
-            val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
-            val client = createOkHttpClient(useDoh)
-            val manifestReq = Request.Builder()
-                .url("$cleanBase/manifest.json")
-                .header("User-Agent", "Mozilla/5.0")
-                .build()
-            val manifestRes = client.newCall(manifestReq).execute()
-            val manifestJson = JSONObject(manifestRes.body?.string() ?: return@withContext emptyList<String>() to emptyList())
-
-            val catalogs = manifestJson.optJSONArray("catalogs") ?: return@withContext emptyList<String>() to emptyList()
-            val catalogNames = mutableListOf<String>()
-            val results = mutableListOf<MediaContent>()
-
             for (i in 0 until catalogs.length()) {
                 val cat = catalogs.getJSONObject(i)
                 val type = cat.optString("type", "movie")
@@ -298,7 +223,6 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
                 val catBody = catRes.body?.string() ?: continue
                 val metas = JSONObject(catBody).optJSONArray("metas") ?: continue
 
-                // Full list load (no 30 limit)
                 for (j in 0 until metas.length()) {
                     val m = metas.getJSONObject(j)
                     val title = m.optString("name", "Untitled")
@@ -348,6 +272,84 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
     }
 }
 
+suspend fun fetchSeriesEpisodes(rawBaseUrl: String, seriesId: String, useDoh: Boolean): List<SeriesEpisode> {
+    return withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
+            val client = createOkHttpClient(useDoh)
+            val metaUrl = "$cleanBase/meta/series/$seriesId.json"
+            val req = Request.Builder().url(metaUrl).header("User-Agent", "Mozilla/5.0").build()
+            val res = client.newCall(req).execute()
+            val body = res.body?.string() ?: return@withContext emptyList()
+            val meta = JSONObject(body).optJSONObject("meta") ?: return@withContext emptyList()
+            val videos = meta.optJSONArray("videos") ?: return@withContext emptyList()
+
+            val list = mutableListOf<SeriesEpisode>()
+            for (i in 0 until videos.length()) {
+                val v = videos.getJSONObject(i)
+                val id = v.optString("id", "")
+                if (id.isBlank()) continue
+                val season = v.optInt("season", 1).coerceAtLeast(1)
+                val episode = v.optInt("episode", i + 1).coerceAtLeast(1)
+                val title = v.optString("title", "").ifBlank { v.optString("name", "Episode $episode") }
+                val released = v.optString("released", "").take(10)
+                val overview = v.optString("overview", "").ifBlank { v.optString("description", "") }
+                val thumb = v.optString("thumbnail", "").ifBlank { null }
+                list.add(
+                    SeriesEpisode(
+                        id = id,
+                        title = title,
+                        season = season,
+                        episode = episode,
+                        released = released,
+                        overview = overview,
+                        thumbnail = thumb
+                    )
+                )
+            }
+            list.sortedWith(compareBy({ it.season }, { it.episode }))
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+}
+
+suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, useDoh: Boolean): List<StreamSource> {
+    return withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
+            val client = createOkHttpClient(useDoh)
+            val streamUrl = "$cleanBase/stream/$type/$id.json"
+            val req = Request.Builder()
+                .url(streamUrl)
+                .header("User-Agent", "Mozilla/5.0")
+                .build()
+            val res = client.newCall(req).execute()
+            val body = res.body?.string() ?: return@withContext emptyList()
+
+            val streams = JSONObject(body).optJSONArray("streams") ?: return@withContext emptyList()
+            val list = mutableListOf<StreamSource>()
+            for (i in 0 until streams.length()) {
+                val s = streams.getJSONObject(i)
+                val direct = s.optString("url", "")
+                if (direct.startsWith("http://") || direct.startsWith("https://")) {
+                    val label = s.optString("title", "").ifBlank { s.optString("name", "Source ${list.size + 1}") }
+                    val headersMap = mutableMapOf<String, String>()
+                    val reqHeaders = s.optJSONObject("behaviorHints")
+                        ?.optJSONObject("proxyHeaders")
+                        ?.optJSONObject("request")
+                    reqHeaders?.keys()?.forEach { key ->
+                        headersMap[key] = reqHeaders.optString(key, "")
+                    }
+                    list.add(StreamSource(name = label, url = direct, headers = headersMap))
+                }
+            }
+            list
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+}
 
 suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaContent> {
     return withContext(Dispatchers.IO) {
@@ -454,6 +456,7 @@ fun tLabel(sysLang: String, key: String): String {
             "Live TV" -> "நேரலை"
             "Kids" -> "குழந்தைகள்"
             "Movies" -> "திரைப்படம்"
+            "Web Series" -> "வெப் சீரிஸ்"
             "Search" -> "தேடல்"
             "Favorite" -> "விருப்பம்"
             "Downloads" -> "பதிவிறக்கம்"
@@ -464,6 +467,7 @@ fun tLabel(sysLang: String, key: String): String {
             "Live TV" -> "ലൈവ് ടിവി"
             "Kids" -> "കുട്ടികൾ"
             "Movies" -> "സിനിമകൾ"
+            "Web Series" -> "വെബ് സീരീസ്"
             "Search" -> "തിരയുക"
             "Favorite" -> "പ്രിയപ്പെട്ടവ"
             "Downloads" -> "ഡൗൺലോഡ്"
