@@ -397,7 +397,7 @@ fun NetStarApp() {
                                 } else {
                                     selectedMedia = item
                                 }
-                            } else if } (item.bridgeId != null && item.bridgeType != null) {
+                            } else if  (item.bridgeId != null && item.bridgeType != null) {
                                 val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                                 if (sourceBridgeUrl != null) {
                                     if (item.bridgeType == "series") {
