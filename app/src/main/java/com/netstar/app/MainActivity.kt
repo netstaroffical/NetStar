@@ -373,7 +373,11 @@ fun NetStarApp() {
                         isLoading = isLoading,
                         onPlay = { item, index ->
                             lastFocusedIndex = index
-                            if (item.bridgeType == "series" && item.bridgeId != null) {
+                            val isLikelySeries = item.bridgeType == "series" ||
+                                item.catalogName.contains("series", ignoreCase = true) ||
+                                item.catalogName.contains("show", ignoreCase = true)
+
+                            if (isLikelySeries && item.bridgeId != null) {
                                 val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                                 if (sourceBridgeUrl != null) {
                                     selectedSeries = item
