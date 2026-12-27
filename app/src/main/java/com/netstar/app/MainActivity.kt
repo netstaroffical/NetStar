@@ -29,8 +29,10 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -59,6 +61,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -140,17 +143,27 @@ data class StreamSource(
 
 data class MediaContent(
     val title: String,
-    val category: String,
-    val catalogName: String = "General",
+    val category: String, // "Live TV", "Movies", "Downloads"
+    val catalogName: String = "General", // For Live TV: "Tamil", "Malayalam", "Kids", "Others"
     val language: String = "All",
-    val info: String,
+    val info: String = "",
     val iconUrl: String? = null,
-    val streamUrl: String,
+    val streamUrl: String = "",
     val sources: List<StreamSource> = emptyList(),
     val bridgeId: String? = null,
-    val bridgeType: String? = null,
+    val bridgeType: String? = null, // "movie", "series", "tv", "channel"
     val bridgeUrl: String? = null,
     val clearKey: String? = null
+)
+
+data class SeriesEpisode(
+    val id: String,
+    val title: String,
+    val season: Int,
+    val episode: Int,
+    val released: String = "",
+    val overview: String = "",
+    val thumbnail: String? = null
 )
 
 data class BridgeSource(
@@ -164,10 +177,14 @@ fun serializeContinueWatching(list: List<MediaContent>): String {
         val obj = JSONObject()
         obj.put("title", m.title)
         obj.put("category", m.category)
+        obj.put("catalogName", m.catalogName)
         obj.put("info", m.info)
         obj.put("iconUrl", m.iconUrl ?: "")
         obj.put("streamUrl", m.streamUrl)
         obj.put("clearKey", m.clearKey ?: "")
+        obj.put("bridgeType", m.bridgeType ?: "")
+        obj.put("bridgeId", m.bridgeId ?: "")
+        obj.put("bridgeUrl", m.bridgeUrl ?: "")
         arr.put(obj)
     }
     return arr.toString()
@@ -186,10 +203,14 @@ fun deserializeContinueWatching(jsonStr: String?): List<MediaContent> {
                 MediaContent(
                     title = o.optString("title", "Untitled"),
                     category = o.optString("category", "Live TV"),
-                    info = o.optString("info", "Continue"),
+                    catalogName = o.optString("catalogName", "General"),
+                    info = o.optString("info", ""),
                     iconUrl = o.optString("iconUrl", "").ifBlank { null },
                     streamUrl = url,
                     sources = if (url.isNotBlank()) listOf(StreamSource("Saved", url, emptyMap(), key)) else emptyList(),
+                    bridgeType = o.optString("bridgeType", "").ifBlank { null },
+                    bridgeId = o.optString("bridgeId", "").ifBlank { null },
+                    bridgeUrl = o.optString("bridgeUrl", "").ifBlank { null },
                     clearKey = key
                 )
             )
@@ -260,14 +281,16 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
             val catalogNames = mutableListOf<String>()
             val results = mutableListOf<MediaContent>()
 
-            val maxCatalogs = minOf(catalogs.length(), 15)
+            val maxCatalogs = minOf(catalogs.length(), 18)
             for (i in 0 until maxCatalogs) {
                 val cat = catalogs.getJSONObject(i)
                 val type = cat.optString("type", "movie")
                 val id = cat.optString("id", "")
                 val catName = cat.optString("name", id).ifBlank { type.uppercase() }
                 if (id.isBlank()) continue
-                if (!catalogNames.contains(catName)) catalogNames.add(catName)
+                if (!type.equals("tv", true) && !type.equals("channel", true) && !catalogNames.contains(catName)) {
+                    catalogNames.add(catName)
+                }
 
                 val catUrl = "$cleanBase/catalog/$type/$id.json"
                 val catReq = Request.Builder()
@@ -286,7 +309,9 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
                     val poster = m.optString("poster", "").ifBlank { m.optString("logo", "") }.ifBlank { null }
                     if (itemId.isBlank()) continue
 
-                    val category = if (type.equals("tv", true) || type.equals("channel", true)) "Live TV" else "Movies"
+                    val isLiveBridge = type.equals("tv", true) || type.equals("channel", true)
+                    val category = if (isLiveBridge) "Live TV" else "Movies"
+                    val mappedCatalog = if (isLiveBridge) "Others" else catName
                     val lang = when {
                         title.contains("tamil", true) || catName.contains("tamil", true) -> "Tamil"
                         title.contains("malayalam", true) || catName.contains("malayalam", true) -> "Malayalam"
@@ -296,13 +321,13 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
                         MediaContent(
                             title = title,
                             category = category,
-                            catalogName = catName,
+                            catalogName = mappedCatalog,
                             language = lang,
-                            info = catName,
+                            info = "",
                             iconUrl = poster,
                             streamUrl = "",
                             bridgeId = itemId,
-                            bridgeType = type,
+                            bridgeType = type.lowercase(Locale.ROOT),
                             bridgeUrl = rawBaseUrl
                         )
                     )
@@ -311,6 +336,48 @@ suspend fun fetchBridgeCatalog(rawBaseUrl: String, useDoh: Boolean): Pair<List<S
             catalogNames to results
         } catch (e: Exception) {
             emptyList<String>() to emptyList()
+        }
+    }
+}
+
+suspend fun fetchSeriesEpisodes(rawBaseUrl: String, seriesId: String, useDoh: Boolean): List<SeriesEpisode> {
+    return withContext(Dispatchers.IO) {
+        try {
+            val cleanBase = cleanBridgeBaseUrl(rawBaseUrl)
+            val client = createOkHttpClient(useDoh)
+            val metaUrl = "$cleanBase/meta/series/$seriesId.json"
+            val req = Request.Builder().url(metaUrl).header("User-Agent", "Mozilla/5.0").build()
+            val res = client.newCall(req).execute()
+            val body = res.body?.string() ?: return@withContext emptyList()
+            val meta = JSONObject(body).optJSONObject("meta") ?: return@withContext emptyList()
+            val videos = meta.optJSONArray("videos") ?: return@withContext emptyList()
+
+            val list = mutableListOf<SeriesEpisode>()
+            for (i in 0 until videos.length()) {
+                val v = videos.getJSONObject(i)
+                val id = v.optString("id", "")
+                if (id.isBlank()) continue
+                val season = v.optInt("season", 1).coerceAtLeast(1)
+                val episode = v.optInt("episode", i + 1).coerceAtLeast(1)
+                val title = v.optString("title", "").ifBlank { v.optString("name", "Episode $episode") }
+                val released = v.optString("released", "").take(10)
+                val overview = v.optString("overview", "").ifBlank { v.optString("description", "") }
+                val thumb = v.optString("thumbnail", "").ifBlank { null }
+                list.add(
+                    SeriesEpisode(
+                        id = id,
+                        title = title,
+                        season = season,
+                        episode = episode,
+                        released = released,
+                        overview = overview,
+                        thumbnail = thumb
+                    )
+                )
+            }
+            list.sortedWith(compareBy({ it.season }, { it.episode }))
+        } catch (e: Exception) {
+            emptyList()
         }
     }
 }
@@ -363,7 +430,7 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
             val channels = mutableListOf<MediaContent>()
             val lines = body.lines()
             var currentTitle = "Live Channel"
-            var currentGroup = "Live TV"
+            var currentGroup = "Others"
             var currentLogo: String? = null
             var currentClearKey: String? = null
             var currentHeaders = mutableMapOf<String, String>()
@@ -376,7 +443,7 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
                         currentTitle = line.substring(commaIndex + 1).trim()
                     }
                     val groupMatch = Regex("""group-title="([^"]*)"""").find(line)
-                    currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "Live TV" } ?: "Live TV"
+                    currentGroup = groupMatch?.groupValues?.getOrNull(1)?.ifBlank { "Others" } ?: "Others"
                     val logoMatch = Regex("""tvg-logo="([^"]*)"""").find(line)
                     currentLogo = logoMatch?.groupValues?.getOrNull(1)?.ifBlank { null }
                 } else if (line.startsWith("#KODIPROP:inputstream.adaptive.license_key=")) {
@@ -400,7 +467,7 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
                             category = "Live TV",
                             catalogName = currentGroup,
                             language = lang,
-                            info = "LIVE • $currentGroup",
+                            info = "",
                             iconUrl = currentLogo,
                             streamUrl = line,
                             sources = listOf(StreamSource("Default Live", line, srcHeaders, srcKey)),
@@ -408,7 +475,7 @@ suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaCo
                         )
                     )
                     currentTitle = "Live Channel"
-                    currentGroup = "Live TV"
+                    currentGroup = "Others"
                     currentLogo = null
                     currentClearKey = null
                     currentHeaders = mutableMapOf()
@@ -455,6 +522,7 @@ fun tLabel(sysLang: String, key: String): String {
     return when (sysLang) {
         "Tamil" -> when (key) {
             "Live TV" -> "நேரலை"
+            "Kids" -> "குழந்தைகள்"
             "Movies" -> "திரைப்படம்"
             "Search" -> "தேடல்"
             "Favorite" -> "விருப்பம்"
@@ -464,6 +532,7 @@ fun tLabel(sysLang: String, key: String): String {
         }
         "Malayalam" -> when (key) {
             "Live TV" -> "ലൈവ് ടിവി"
+            "Kids" -> "കുട്ടികൾ"
             "Movies" -> "സിനിമകൾ"
             "Search" -> "തിരയുക"
             "Favorite" -> "പ്രിയപ്പെട്ടവ"
@@ -513,14 +582,13 @@ fun getDownloadedVideos(context: Context): List<MediaContent> {
     return files
         .filter { it.isFile && it.name.endsWith(".mp4", ignoreCase = true) }
         .map { file ->
-            val sizeMb = file.length() / (1024 * 1024)
             val uri = Uri.fromFile(file).toString()
             MediaContent(
                 title = file.nameWithoutExtension.replace("_", " "),
                 category = "Downloads",
                 catalogName = "Downloads",
                 language = "All",
-                info = "Offline • ${sizeMb} MB",
+                info = "",
                 streamUrl = uri,
                 sources = listOf(StreamSource("Local File", uri))
             )
@@ -664,7 +732,7 @@ fun NetStarApp() {
     var savedBridges by remember {
         val saved = prefs.getStringSet("bridges_v4", null)
         val initial = if (saved == null) {
-            listOf(BridgeSource("Main (Movies)", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
+            listOf(BridgeSource("Main", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
         } else {
             saved.mapNotNull {
                 val parts = it.split("||")
@@ -766,6 +834,10 @@ fun NetStarApp() {
     var returningFromPlayer by remember { mutableStateOf(false) }
 
     var selectedMedia by remember { mutableStateOf<MediaContent?>(null) }
+    var selectedSeries by remember { mutableStateOf<MediaContent?>(null) }
+    var seriesEpisodes by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
+    var isSeriesLoading by remember { mutableStateOf(false) }
+
     var useDoh by remember { mutableStateOf(prefs.getBoolean("use_doh", false)) }
     var showSettings by remember { mutableStateOf(false) }
     var showBridgePicker by remember { mutableStateOf(false) }
@@ -786,10 +858,10 @@ fun NetStarApp() {
             for (u in urls) {
                 val list = fetchM3uChannels(u, useDoh)
                 val tagged = when {
-                    u.contains("tam.m3u", true) -> list.map { it.copy(language = "Tamil", catalogName = "Tamil Live") }
-                    u.contains("mal.m3u", true) -> list.map { it.copy(language = "Malayalam", catalogName = "Malayalam Live") }
-                    u.contains("kids.m3u", true) -> list.map { it.copy(language = "All", catalogName = "Kids Live") }
-                    else -> list
+                    u.contains("tam.m3u", true) -> list.map { it.copy(language = "Tamil", catalogName = "Tamil") }
+                    u.contains("mal.m3u", true) -> list.map { it.copy(language = "Malayalam", catalogName = "Malayalam") }
+                    u.contains("kids.m3u", true) -> list.map { it.copy(language = "Kids", catalogName = "Kids") }
+                    else -> list.map { it.copy(catalogName = "Others") }
                 }
                 combined.addAll(tagged)
             }
@@ -820,100 +892,157 @@ fun NetStarApp() {
 
     MaterialTheme(colorScheme = darkColorScheme(primary = currentTheme.accent, background = currentTheme.bg, surface = currentTheme.card)) {
         Surface(modifier = Modifier.fillMaxSize(), color = currentTheme.bg) {
-            if (selectedMedia != null) {
-                val goBack = {
-                    returningFromPlayer = true
-                    selectedMedia = null
+            when {
+                selectedMedia != null -> {
+                    val goBack = {
+                        returningFromPlayer = true
+                        selectedMedia = null
+                    }
+                    BackHandler { goBack() }
+                    val m = selectedMedia!!
+                    val useLibVlc = when (playerMode) {
+                        "LIBVLC" -> true
+                        else -> m.category != "Live TV" && !m.streamUrl.contains(".mpd", true)
+                    }
+                    if (useLibVlc) {
+                        NetStarLibVlcPlayerScreen(
+                            media = m,
+                            theme = currentTheme,
+                            isFav = favoriteTitles.contains(m.title),
+                            onToggleFav = { toggleFavorite(m.title) },
+                            onBack = goBack
+                        )
+                    } else {
+                        NetStarExoPlayerScreen(
+                            media = m,
+                            theme = currentTheme,
+                            isFav = favoriteTitles.contains(m.title),
+                            onToggleFav = { toggleFavorite(m.title) },
+                            onBack = goBack
+                        )
+                    }
                 }
-                BackHandler { goBack() }
-                val m = selectedMedia!!
-                val useLibVlc = when (playerMode) {
-                    "LIBVLC" -> true
-                    else -> m.category != "Live TV" && !m.streamUrl.contains(".mpd", true)
-                }
-                if (useLibVlc) {
-                    NetStarLibVlcPlayerScreen(
-                        media = m,
+
+                selectedSeries != null -> {
+                    val s = selectedSeries!!
+                    BackHandler { selectedSeries = null }
+                    SeriesEpisodesScreen(
+                        series = s,
+                        episodes = seriesEpisodes,
+                        isLoading = isSeriesLoading,
                         theme = currentTheme,
-                        isFav = favoriteTitles.contains(m.title),
-                        onToggleFav = { toggleFavorite(m.title) },
-                        onBack = goBack
-                    )
-                } else {
-                    NetStarExoPlayerScreen(
-                        media = m,
-                        theme = currentTheme,
-                        isFav = favoriteTitles.contains(m.title),
-                        onToggleFav = { toggleFavorite(m.title) },
-                        onBack = goBack
-                    )
-                }
-            } else {
-                NetStarHomeScreen(
-                    isTv = isTv,
-                    theme = currentTheme,
-                    systemLanguage = systemLanguage,
-                    filterLanguage = filterLanguage,
-                    activeBridgeLabel = activeBridge?.name ?: "Select",
-                    accountPhotoUri = accountPhotoUri,
-                    onOpenVpn = { openVpnShortcut(context) },
-                    onRefresh = {
-                        refreshTrigger++
-                        Toast.makeText(context, "Refreshing...", Toast.LENGTH_SHORT).show()
-                    },
-                    onOpenBridgePicker = { showBridgePicker = true },
-                    onOpenSettings = { showSettings = true },
-                    catalogNames = bridgeCatalogs,
-                    continueWatching = continueWatching,
-                    allOriginalItems = customLiveChannels + bridgeItems,
-                    favoriteTitles = favoriteTitles,
-                    onToggleFavorite = { toggleFavorite(it) },
-                    selectedTab = selectedTab,
-                    onSelectTab = {
-                        selectedTab = it
-                        selectedCatalog = "All"
-                        lastFocusedIndex = -1
-                    },
-                    selectedCatalog = selectedCatalog,
-                    onSelectCatalog = { selectedCatalog = it },
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    gridState = gridState,
-                    lastFocusedIndex = lastFocusedIndex,
-                    returningFromPlayer = returningFromPlayer,
-                    onConsumeReturn = { returningFromPlayer = false },
-                    isLoading = isLoading,
-                    onPlay = { item, index ->
-                        lastFocusedIndex = index
-                        if (item.streamUrl.isNotBlank()) {
-                            addToContinueWatching(item)
-                            if (playerMode == "EXTERNAL") {
-                                openInExternalPlayer(context, item.streamUrl, item.title)
-                            } else {
-                                selectedMedia = item
-                            }
-                        } else if (item.bridgeId != null && item.bridgeType != null) {
-                            val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
+                        onBack = { selectedSeries = null },
+                        onPlayEpisode = { ep ->
+                            val sourceBridgeUrl = s.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                             if (sourceBridgeUrl != null) {
-                                Toast.makeText(context, "Fetching sources...", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Fetching episode sources...", Toast.LENGTH_SHORT).show()
                                 scope.launch {
-                                    val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
+                                    val streams = fetchBridgeStreams(sourceBridgeUrl, "series", ep.id, useDoh)
                                     if (streams.isNotEmpty()) {
-                                        val playable = item.copy(streamUrl = streams.first().url, sources = streams)
+                                        val playable = MediaContent(
+                                            title = "${s.title} • S${ep.season}E${ep.episode} ${ep.title}",
+                                            category = "Movies",
+                                            catalogName = "Series",
+                                            iconUrl = ep.thumbnail ?: s.iconUrl,
+                                            streamUrl = streams.first().url,
+                                            sources = streams,
+                                            bridgeId = ep.id,
+                                            bridgeType = "series",
+                                            bridgeUrl = sourceBridgeUrl
+                                        )
                                         addToContinueWatching(playable)
                                         if (playerMode == "EXTERNAL") {
-                                            openInExternalPlayer(context, streams.first().url, item.title)
+                                            openInExternalPlayer(context, streams.first().url, playable.title)
                                         } else {
                                             selectedMedia = playable
                                         }
                                     } else {
-                                        Toast.makeText(context, "Stream link illa. Settings-la stream bridge add pannunga.", Toast.LENGTH_LONG).show()
+                                        Toast.makeText(context, "Episode stream kidaikkala.", Toast.LENGTH_LONG).show()
                                     }
                                 }
                             }
                         }
-                    }
-                )
+                    )
+                }
+
+                else -> {
+                    NetStarHomeScreen(
+                        isTv = isTv,
+                        theme = currentTheme,
+                        systemLanguage = systemLanguage,
+                        filterLanguage = filterLanguage,
+                        activeBridgeLabel = activeBridge?.name ?: "Select",
+                        accountPhotoUri = accountPhotoUri,
+                        onOpenVpn = { openVpnShortcut(context) },
+                        onRefresh = {
+                            refreshTrigger++
+                            Toast.makeText(context, "Refreshing...", Toast.LENGTH_SHORT).show()
+                        },
+                        onOpenBridgePicker = { showBridgePicker = true },
+                        onOpenSettings = { showSettings = true },
+                        catalogNames = bridgeCatalogs,
+                        continueWatching = continueWatching,
+                        allOriginalItems = customLiveChannels + bridgeItems,
+                        favoriteTitles = favoriteTitles,
+                        onToggleFavorite = { toggleFavorite(it) },
+                        selectedTab = selectedTab,
+                        onSelectTab = {
+                            selectedTab = it
+                            selectedCatalog = "All"
+                            lastFocusedIndex = -1
+                        },
+                        selectedCatalog = selectedCatalog,
+                        onSelectCatalog = { selectedCatalog = it },
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        gridState = gridState,
+                        lastFocusedIndex = lastFocusedIndex,
+                        returningFromPlayer = returningFromPlayer,
+                        onConsumeReturn = { returningFromPlayer = false },
+                        isLoading = isLoading,
+                        onPlay = { item, index ->
+                            lastFocusedIndex = index
+                            if (item.bridgeType == "series" && item.bridgeId != null) {
+                                val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
+                                if (sourceBridgeUrl != null) {
+                                    selectedSeries = item
+                                    seriesEpisodes = emptyList()
+                                    isSeriesLoading = true
+                                    scope.launch {
+                                        seriesEpisodes = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
+                                        isSeriesLoading = false
+                                    }
+                                }
+                            } else if (item.streamUrl.isNotBlank()) {
+                                addToContinueWatching(item)
+                                if (playerMode == "EXTERNAL") {
+                                    openInExternalPlayer(context, item.streamUrl, item.title)
+                                } else {
+                                    selectedMedia = item
+                                }
+                            } else if (item.bridgeId != null && item.bridgeType != null) {
+                                val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
+                                if (sourceBridgeUrl != null) {
+                                    Toast.makeText(context, "Fetching sources...", Toast.LENGTH_SHORT).show()
+                                    scope.launch {
+                                        val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
+                                        if (streams.isNotEmpty()) {
+                                            val playable = item.copy(streamUrl = streams.first().url, sources = streams)
+                                            addToContinueWatching(playable)
+                                            if (playerMode == "EXTERNAL") {
+                                                openInExternalPlayer(context, streams.first().url, item.title)
+                                            } else {
+                                                selectedMedia = playable
+                                            }
+                                        } else {
+                                            Toast.makeText(context, "Stream link illa. Settings-la stream bridge add pannunga.", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    )
+                }
             }
 
             if (showBridgePicker) {
@@ -1364,7 +1493,7 @@ fun NetStarApp() {
                                                 val m = MediaContent(
                                                     title = directUrlTitle.ifBlank { "Direct Stream" },
                                                     category = cat,
-                                                    info = "Direct URL",
+                                                    info = "",
                                                     streamUrl = url,
                                                     sources = listOf(StreamSource("Direct Link", url, emptyMap(), key)),
                                                     clearKey = key
@@ -1418,6 +1547,171 @@ fun SettingsFolderHeader(title: String, isExpanded: Boolean, accent: Color, onCl
 }
 
 @Composable
+fun SeriesEpisodesScreen(
+    series: MediaContent,
+    episodes: List<SeriesEpisode>,
+    isLoading: Boolean,
+    theme: AppTheme,
+    onBack: () -> Unit,
+    onPlayEpisode: (SeriesEpisode) -> Unit
+) {
+    val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
+    var selectedSeason by remember(seasons) { mutableStateOf(seasons.firstOrNull() ?: 1) }
+    val visibleEpisodes = remember(episodes, selectedSeason) {
+        episodes.filter { it.season == selectedSeason }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.bg)
+            .padding(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+            Text(
+                text = series.title,
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (isLoading) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = theme.accent)
+            }
+            return
+        }
+
+        if (seasons.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No episodes found.", color = Color.Gray, fontSize = 13.sp)
+            }
+            return
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            seasons.forEach { sNum ->
+                val isSelected = sNum == selectedSeason
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(if (isSelected) Color(0xFF2563EB) else Color(0xFF1A1A22))
+                        .clickable { selectedSeason = sNum }
+                        .padding(horizontal = 18.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Season $sNum",
+                        color = if (isSelected) Color.White else Color.LightGray,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(visibleEpisodes) { ep ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(theme.card)
+                        .clickable { onPlayEpisode(ep) }
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(126.dp)
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black)
+                    ) {
+                        val thumb = ep.thumbnail ?: series.iconUrl
+                        if (!thumb.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumb,
+                                contentDescription = ep.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = theme.accent,
+                                modifier = Modifier.size(30.dp).align(Alignment.Center)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("${ep.episode}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                text = ep.title,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (ep.released.isNotBlank()) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(ep.released, color = Color.LightGray, fontSize = 10.sp)
+                            }
+                        }
+                        if (ep.overview.isNotBlank()) {
+                            Text(
+                                text = ep.overview,
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun NetStarHomeScreen(
     isTv: Boolean,
     theme: AppTheme,
@@ -1455,16 +1749,45 @@ fun NetStarHomeScreen(
         if (selectedTab == "Downloads") downloadedList = getDownloadedVideos(context)
     }
 
+    val liveCatalogChips = remember(isTv) {
+        if (isTv) listOf("All", "Tamil", "Malayalam", "Others")
+        else listOf("All", "Tamil", "Malayalam", "Kids", "Others")
+    }
+
     val filteredList = when (selectedTab) {
         "Downloads" -> downloadedList
+        "Kids" -> allOriginalItems.filter { it.category == "Live TV" && it.catalogName == "Kids" }
         "Favorite" -> allOriginalItems.filter { favoriteTitles.contains(it.title) }
-        "Search" -> allOriginalItems.filter { searchQuery.isNotBlank() && it.title.contains(searchQuery, ignoreCase = true) }
-        else -> allOriginalItems.filter { item ->
-            val matchesTab = item.category == selectedTab
+        "Live TV" -> allOriginalItems.filter { item ->
+            item.category == "Live TV" && when (selectedCatalog) {
+                "All" -> true
+                "Tamil" -> item.catalogName == "Tamil"
+                "Malayalam" -> item.catalogName == "Malayalam"
+                "Kids" -> item.catalogName == "Kids"
+                "Others" -> item.catalogName == "Others"
+                else -> item.catalogName == selectedCatalog
+            }
+        }
+        "Movies" -> allOriginalItems.filter { item ->
+            val matchesTab = item.category == "Movies"
             val matchesCat = selectedCatalog == "All" || item.catalogName == selectedCatalog
             val matchesLang = filterLanguage == "All" || item.language == "All" || item.language == filterLanguage
             matchesTab && matchesCat && matchesLang
         }
+        else -> emptyList()
+    }
+
+    val searchLive = remember(searchQuery, allOriginalItems) {
+        if (searchQuery.isBlank()) emptyList()
+        else allOriginalItems.filter { it.category == "Live TV" && it.title.contains(searchQuery, true) }
+    }
+    val searchMovies = remember(searchQuery, allOriginalItems) {
+        if (searchQuery.isBlank()) emptyList()
+        else allOriginalItems.filter { it.category == "Movies" && it.bridgeType != "series" && it.title.contains(searchQuery, true) }
+    }
+    val searchSeries = remember(searchQuery, allOriginalItems) {
+        if (searchQuery.isBlank()) emptyList()
+        else allOriginalItems.filter { it.bridgeType == "series" && it.title.contains(searchQuery, true) }
     }
 
     LaunchedEffect(returningFromPlayer, filteredList.size) {
@@ -1476,13 +1799,30 @@ fun NetStarHomeScreen(
         }
     }
 
-    val navItems = listOf(
-        Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
-        Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
-        Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
-        Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
-        Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
-    )
+    val navItems = if (isTv) {
+        listOf(
+            Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
+            Triple("Kids", Icons.Default.ChildCare, tLabel(systemLanguage, "Kids")),
+            Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
+            Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
+            Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
+            Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
+        )
+    } else {
+        listOf(
+            Triple("Live TV", Icons.Default.LiveTv, tLabel(systemLanguage, "Live TV")),
+            Triple("Movies", Icons.Default.Movie, tLabel(systemLanguage, "Movies")),
+            Triple("Search", Icons.Default.Search, tLabel(systemLanguage, "Search")),
+            Triple("Favorite", Icons.Default.Favorite, tLabel(systemLanguage, "Favorite")),
+            Triple("Downloads", Icons.Default.Download, tLabel(systemLanguage, "Downloads"))
+        )
+    }
+
+    val gridMinSize = if (selectedTab == "Live TV" || selectedTab == "Kids") {
+        if (isTv) 172.dp else 155.dp
+    } else {
+        if (isTv) 136.dp else 112.dp
+    }
 
     val mainContent: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.fillMaxSize().padding(if (isTv) 16.dp else 12.dp)) {
@@ -1555,88 +1895,192 @@ fun NetStarHomeScreen(
                 }
             }
 
-            if (continueWatching.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Text("Continue Watching", color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(continueWatching) { cwItem ->
-                        Box(modifier = Modifier.width(if (isTv) 160.dp else 135.dp)) {
-                            MediaCard(
-                                item = cwItem,
-                                theme = theme,
-                                isTv = isTv,
-                                isFav = favoriteTitles.contains(cwItem.title),
-                                onToggleFav = { onToggleFavorite(cwItem.title) },
-                                onClick = { onPlay(cwItem, -1) },
-                                onDownload = { downloadVideo(context, cwItem) }
-                            )
-                        }
-                    }
-                }
-            }
-
             if (selectedTab == "Search") {
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = onSearchQueryChange,
-                    placeholder = { Text("Search Live TV, Movies...", fontSize = 13.sp) },
+                    placeholder = { Text("Search Live TV, Movies, Series...", fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = theme.accent) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
-            }
+                Spacer(modifier = Modifier.height(10.dp))
 
-            if (catalogNames.isNotEmpty() && selectedTab == "Movies") {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    (listOf("All") + catalogNames).forEach { cat ->
-                        FilterChip(
-                            selected = selectedCatalog == cat,
-                            onClick = { onSelectCatalog(cat) },
-                            label = { Text(cat, fontSize = 11.sp, maxLines = 1) }
-                        )
+                if (searchQuery.isBlank()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Type channel, movie or web series name...", color = Color.Gray, fontSize = 13.sp)
+                    }
+                } else if (searchLive.isEmpty() && searchMovies.isEmpty() && searchSeries.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No results found.", color = Color.Gray, fontSize = 13.sp)
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        if (searchLive.isNotEmpty()) {
+                            item {
+                                Text("Live TV (${searchLive.size})", color = theme.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(searchLive) { item ->
+                                        Box(modifier = Modifier.width(if (isTv) 172.dp else 150.dp)) {
+                                            MediaCard(
+                                                item = item,
+                                                theme = theme,
+                                                isTv = isTv,
+                                                isFav = favoriteTitles.contains(item.title),
+                                                onToggleFav = { onToggleFavorite(item.title) },
+                                                onClick = { onPlay(item, -1) },
+                                                onDownload = { downloadVideo(context, item) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (searchMovies.isNotEmpty()) {
+                            item {
+                                Text("Movies (${searchMovies.size})", color = theme.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(searchMovies) { item ->
+                                        Box(modifier = Modifier.width(if (isTv) 136.dp else 112.dp)) {
+                                            MediaCard(
+                                                item = item,
+                                                theme = theme,
+                                                isTv = isTv,
+                                                isFav = favoriteTitles.contains(item.title),
+                                                onToggleFav = { onToggleFavorite(item.title) },
+                                                onClick = { onPlay(item, -1) },
+                                                onDownload = { downloadVideo(context, item) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (searchSeries.isNotEmpty()) {
+                            item {
+                                Text("Series (${searchSeries.size})", color = theme.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    items(searchSeries) { item ->
+                                        Box(modifier = Modifier.width(if (isTv) 136.dp else 112.dp)) {
+                                            MediaCard(
+                                                item = item,
+                                                theme = theme,
+                                                isTv = isTv,
+                                                isFav = favoriteTitles.contains(item.title),
+                                                onToggleFav = { onToggleFavorite(item.title) },
+                                                onClick = { onPlay(item, -1) },
+                                                onDownload = { downloadVideo(context, item) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            if (isLoading && selectedTab != "Downloads") {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = theme.accent)
-                }
-            } else if (filteredList.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = if (selectedTab == "Search" && searchQuery.isBlank()) "Type movie or channel name..." else "No items found.",
-                        color = Color.Gray,
-                        fontSize = 13.sp
-                    )
-                }
             } else {
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Adaptive(minSize = if (isTv) 168.dp else 148.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    itemsIndexed(filteredList) { index, item ->
-                        MediaCard(
-                            item = item,
-                            theme = theme,
-                            isTv = isTv,
-                            isFav = favoriteTitles.contains(item.title),
-                            focusModifier = if (index == lastFocusedIndex) Modifier.focusRequester(restoreFocusRequester) else Modifier,
-                            onToggleFav = { onToggleFavorite(item.title) },
-                            onClick = { onPlay(item, index) },
-                            onDownload = { downloadVideo(context, item) }
-                        )
+                if (selectedTab == "Live TV") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        liveCatalogChips.forEach { cat ->
+                            FilterChip(
+                                selected = selectedCatalog == cat,
+                                onClick = { onSelectCatalog(cat) },
+                                label = { Text(cat, fontSize = 11.sp, maxLines = 1) }
+                            )
+                        }
+                    }
+                } else if (catalogNames.isNotEmpty() && selectedTab == "Movies") {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        (listOf("All") + catalogNames).forEach { cat ->
+                            FilterChip(
+                                selected = selectedCatalog == cat,
+                                onClick = { onSelectCatalog(cat) },
+                                label = { Text(cat, fontSize = 11.sp, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (isLoading && selectedTab != "Downloads") {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = theme.accent)
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Adaptive(minSize = gridMinSize),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Continue Watching scrolls WITH the grid content!
+                        if (continueWatching.isNotEmpty() && (selectedTab == "Live TV" || selectedTab == "Movies")) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Column {
+                                    Text("Continue Watching", color = theme.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(continueWatching) { cwItem ->
+                                            val cwWidth = if (cwItem.category == "Live TV") {
+                                                if (isTv) 168.dp else 148.dp
+                                            } else {
+                                                if (isTv) 130.dp else 108.dp
+                                            }
+                                            Box(modifier = Modifier.width(cwWidth)) {
+                                                MediaCard(
+                                                    item = cwItem,
+                                                    theme = theme,
+                                                    isTv = isTv,
+                                                    isFav = favoriteTitles.contains(cwItem.title),
+                                                    onToggleFav = { onToggleFavorite(cwItem.title) },
+                                                    onClick = { onPlay(cwItem, -1) },
+                                                    onDownload = { downloadVideo(context, cwItem) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+                            }
+                        }
+
+                        if (filteredList.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("No items found.", color = Color.Gray, fontSize = 13.sp)
+                                }
+                            }
+                        } else {
+                            itemsIndexed(filteredList) { index, item ->
+                                MediaCard(
+                                    item = item,
+                                    theme = theme,
+                                    isTv = isTv,
+                                    isFav = favoriteTitles.contains(item.title),
+                                    focusModifier = if (index == lastFocusedIndex) Modifier.focusRequester(restoreFocusRequester) else Modifier,
+                                    onToggleFav = { onToggleFavorite(item.title) },
+                                    onClick = { onPlay(item, index) },
+                                    onDownload = { downloadVideo(context, item) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1720,37 +2164,51 @@ fun MediaCard(
     onDownload: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val isLive = item.category == "Live TV"
+    val aspect = if (isLive) 16f / 9f else 2f / 3f
 
     Column(
         modifier = focusModifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (isFocused) theme.accent.copy(alpha = 0.14f) else theme.card)
             .border(
                 width = if (isFocused) (if (isTv) 3.dp else 2.dp) else 1.dp,
                 color = if (isFocused) theme.accent else Color.White.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
             .clickable { onClick() }
-            .padding(8.dp)
+            .padding(6.dp)
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 104.dp else 90.dp).clip(RoundedCornerShape(8.dp)).background(theme.bg)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspect)
+                .clip(RoundedCornerShape(8.dp))
+                .background(theme.bg)
+        ) {
             if (!item.iconUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = item.iconUrl,
                     contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (isLive) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = theme.accent, modifier = Modifier.size(34.dp).align(Alignment.Center))
+                Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = theme.accent,
+                    modifier = Modifier.size(32.dp).align(Alignment.Center)
+                )
             }
             IconButton(
                 onClick = onToggleFav,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(if (isTv) 30.dp else 26.dp)
+                    .padding(3.dp)
+                    .size(if (isTv) 28.dp else 24.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.65f))
             ) {
@@ -1758,7 +2216,7 @@ fun MediaCard(
                     imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     contentDescription = "Fav",
                     tint = if (isFav) theme.accent else Color.White,
-                    modifier = Modifier.size(if (isTv) 18.dp else 15.dp)
+                    modifier = Modifier.size(if (isTv) 16.dp else 14.dp)
                 )
             }
         }
@@ -1768,19 +2226,18 @@ fun MediaCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    item.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (isTv) 13.sp else 12.sp,
-                    maxLines = 1
-                )
-                Text(item.info, color = Color(0xFF94A3B8), fontSize = if (isTv) 11.sp else 10.sp, maxLines = 1)
-            }
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = if (isTv) 12.sp else 11.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
             if (item.category == "Movies" && item.streamUrl.isNotBlank() && !isTv) {
-                IconButton(onClick = onDownload, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Default.Download, contentDescription = "Download", tint = theme.accent, modifier = Modifier.size(16.dp))
+                IconButton(onClick = onDownload, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Download, contentDescription = "Download", tint = theme.accent, modifier = Modifier.size(15.dp))
                 }
             }
         }
