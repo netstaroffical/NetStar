@@ -2,6 +2,9 @@ package com.netstar.app
 
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
+import android.os.Build
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,6 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -54,6 +60,110 @@ import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
+
+@Composable
+fun HideSystemBarsForPlayer(displayUnderNotch: Boolean) {
+    val context = LocalContext.current
+    DisposableEffect(displayUnderNotch) {
+        val window = (context as? ComponentActivity)?.window
+        if (window != null) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val lp = window.attributes
+                lp.layoutInDisplayCutoutMode = if (displayUnderNotch) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER
+                }
+                window.attributes = lp
+            }
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                WindowCompat.setDecorFitsSystemWindows(window, true)
+            }
+        }
+    }
+}
+
+@Composable
+fun ResizeAspectDialog(
+    displayUnderNotch: Boolean,
+    onToggleNotch: (Boolean) -> Unit,
+    selectedRatio: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF1A1D24),
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Notch", color = Color.LightGray, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleNotch(!displayUnderNotch) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = displayUnderNotch,
+                        onCheckedChange = onToggleNotch,
+                        colors = CheckboxDefaults.colors(checkedColor = Color(0xFFFF8C00))
+                    )
+                    Text("Display video under notch", color = Color.White, fontSize = 14.sp)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("Aspect ratio", color = Color.LightGray, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(modifier = Modifier.height(6.dp))
+                options.forEach { opt ->
+                    val isSelected = opt == selectedRatio
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onSelect(opt) }
+                            .padding(vertical = 9.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(modifier = Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                            if (isSelected) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Text(
+                            text = opt,
+                            color = if (isSelected) Color.White else Color.LightGray,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {}
+    )
+}
 
 @Composable
 fun TvFocusButton(
@@ -155,7 +265,18 @@ fun NetStarExoPlayerScreen(
     }
     var currentSourceUrl by remember(media) { mutableStateOf(media.streamUrl) }
     val activeSource = availableSources.find { it.url == currentSourceUrl } ?: availableSources.first()
+
+    var displayUnderNotch by remember { mutableStateOf(true) }
+    var showResizeDialog by remember { mutableStateOf(false) }
+    var selectedRatio by remember { mutableStateOf("Best fit") }
+    val ratioOptions = listOf(
+        "Best fit", "Fit screen", "Fill", "16:9", "4:3", "16:10",
+        "2:1", "2.21:1", "2.35:1", "2.39:1", "5:4", "Centre"
+    )
     var resizeMode by remember { mutableStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+
+    HideSystemBarsForPlayer(displayUnderNotch = displayUnderNotch)
+
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
@@ -423,10 +544,7 @@ fun NetStarExoPlayerScreen(
                     TvFocusButton(
                         text = "Resize",
                         theme = theme,
-                        onClick = {
-                            resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT)
-                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        }
+                        onClick = { showResizeDialog = true }
                     )
                     TvFocusButton(
                         text = "Audio",
@@ -468,6 +586,26 @@ fun NetStarExoPlayerScreen(
                     TvFocusButton(text = "External", theme = theme, onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) })
                 }
             }
+        }
+
+        if (showResizeDialog) {
+            ResizeAspectDialog(
+                displayUnderNotch = displayUnderNotch,
+                onToggleNotch = { displayUnderNotch = it },
+                selectedRatio = selectedRatio,
+                options = ratioOptions,
+                onSelect = { opt ->
+                    selectedRatio = opt
+                    resizeMode = when (opt) {
+                        "Fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        "Fit screen" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        "Centre" -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_HEIGHT
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    showResizeDialog = false
+                },
+                onDismiss = { showResizeDialog = false }
+            )
         }
 
         if (showSourcesDialog) {
@@ -545,7 +683,18 @@ fun NetStarLibVlcPlayerScreen(
     val activeSource = availableSources.find { it.url == currentSourceUrl } ?: availableSources.first()
     var useHw by remember { mutableStateOf(true) }
     var statusText by remember { mutableStateOf("Loading...") }
+
+    var displayUnderNotch by remember { mutableStateOf(true) }
+    var showResizeDialog by remember { mutableStateOf(false) }
+    var selectedRatio by remember { mutableStateOf("Best fit") }
+    val ratioOptions = listOf(
+        "Best fit", "Fit screen", "Fill", "16:9", "4:3", "16:10",
+        "2:1", "2.21:1", "2.35:1", "2.39:1", "5:4", "Centre"
+    )
     var scaleMode by remember { mutableStateOf(VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT) }
+
+    HideSystemBarsForPlayer(displayUnderNotch = displayUnderNotch)
+
     var showSourcesDialog by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
     var audioTracks by remember { mutableStateOf<List<Pair<Int, String>>>(emptyList()) }
@@ -777,11 +926,7 @@ fun NetStarLibVlcPlayerScreen(
                     TvFocusButton(
                         text = "Resize",
                         theme = theme,
-                        onClick = {
-                            scaleMode = if (scaleMode == VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT)
-                                VlcMediaPlayer.ScaleType.SURFACE_FILL else VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-                            vlcPlayer.videoScale = scaleMode
-                        }
+                        onClick = { showResizeDialog = true }
                     )
                     TvFocusButton(
                         text = "Audio",
@@ -797,6 +942,31 @@ fun NetStarLibVlcPlayerScreen(
                     TvFocusButton(text = "External", theme = theme, onClick = { openInExternalPlayer(context, currentSourceUrl, media.title) })
                 }
             }
+        }
+
+        if (showResizeDialog) {
+            ResizeAspectDialog(
+                displayUnderNotch = displayUnderNotch,
+                onToggleNotch = { displayUnderNotch = it },
+                selectedRatio = selectedRatio,
+                options = ratioOptions,
+                onSelect = { opt ->
+                    selectedRatio = opt
+                    vlcPlayer.aspectRatio = when (opt) {
+                        "Best fit", "Fit screen", "Fill", "Centre" -> null
+                        else -> opt
+                    }
+                    scaleMode = when (opt) {
+                        "Fit screen" -> VlcMediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+                        "Fill" -> VlcMediaPlayer.ScaleType.SURFACE_FILL
+                        "Centre" -> VlcMediaPlayer.ScaleType.SURFACE_ORIGINAL
+                        else -> VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                    }
+                    vlcPlayer.videoScale = scaleMode
+                    showResizeDialog = false
+                },
+                onDismiss = { showResizeDialog = false }
+            )
         }
 
         if (showSourcesDialog) {
