@@ -582,8 +582,10 @@ fun NetStarLibVlcPlayerScreen(
 
     LaunchedEffect(Unit) {
         while (true) {
-            currentTimeMs = vlcPlayer.time.coerceAtLeast(0L)
-            durationMs = vlcPlayer.length.coerceAtLeast(0L)
+            try {
+                currentTimeMs = vlcPlayer.time.coerceAtLeast(0L)
+                durationMs = vlcPlayer.length.coerceAtLeast(0L)
+            } catch (_: Exception) {}
             clockText = getCurrentClockText()
             delay(1000)
         }
@@ -608,14 +610,17 @@ fun NetStarLibVlcPlayerScreen(
         }
         onDispose {
             vlcPlayer.setEventListener(null)
-            vlcPlayer.stop()
-            vlcPlayer.detachViews()
-            vlcPlayer.release()
-            libVlc.release()
-        }catch (_: Exception) {}
+            try { vlcPlayer.detachViews() } catch (_: Exception) {}
+            Thread {
+                try {
+                    vlcPlayer.stop()
+                    vlcPlayer.release()
+                    libVlc.release()
+                } catch (_: Exception) {}
             }.start()
+        }
     }
-}
+
     fun togglePlayPause() {
         if (vlcPlayer.isPlaying) {
             vlcPlayer.pause()
