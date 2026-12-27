@@ -103,7 +103,7 @@ fun NetStarApp() {
     var savedBridges by remember {
         val saved = prefs.getStringSet("bridges_v4", null)
         val initial = if (saved == null) {
-            listOf(BridgeSource("Main (Movies)", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
+            listOf(BridgeSource("Cinemeta (Movies)", "https://cncverse.dpdns.org/u/p_uyxzqv47ueyzgp/manifest.json"))
         } else {
             saved.mapNotNull {
                 val parts = it.split("||")
@@ -379,7 +379,22 @@ fun NetStarApp() {
                         isLoading = isLoading,
                         onPlay = { item, index ->
                             lastFocusedIndex = index
-                            if (item.streamUrl.isNotBlank()) {
+                            val isLikelySeries = item.bridgeType == "series" ||
+                                    item.catalogName.contains("series", ignoreCase = true) ||
+                                    item.catalogName.contains("show", ignoreCase = true)
+
+                            if (isLikelySeries && item.bridgeId != null) {
+                                val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
+                                if (sourceBridgeUrl != null) {
+                                    selectedSeries = item
+                                    seriesEpisodes = emptyList()
+                                    isSeriesLoading = true
+                                    scope.launch {
+                                        seriesEpisodes = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
+                                        isSeriesLoading = false
+                                    }
+                                }
+                            } else if (item.streamUrl.isNotBlank()) {
                                 addToContinueWatching(item)
                                 if (playerMode == "EXTERNAL") {
                                     openInExternalPlayer(context, item.streamUrl, item.title)
@@ -389,35 +404,25 @@ fun NetStarApp() {
                             } else if (item.bridgeId != null && item.bridgeType != null) {
                                 val sourceBridgeUrl = item.bridgeUrl ?: activeBridge?.url ?: savedBridges.firstOrNull()?.url
                                 if (sourceBridgeUrl != null) {
-                                    if (item.bridgeType == "series") {
-                                        selectedSeries = item
-                                        seriesEpisodes = emptyList()
-                                        isSeriesLoading = true
-                                        scope.launch {
-                                            seriesEpisodes = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
-                                            isSeriesLoading = false
-                                        }
-                                    } else {
-                                        Toast.makeText(context, "Loading...", Toast.LENGTH_SHORT).show()
-                                        scope.launch {
-                                            val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
-                                            if (streams.isNotEmpty()) {
-                                                val playable = item.copy(streamUrl = streams.first().url, sources = streams)
-                                                addToContinueWatching(playable)
-                                                if (playerMode == "EXTERNAL") {
-                                                    openInExternalPlayer(context, streams.first().url, item.title)
-                                                } else {
-                                                    selectedMedia = playable
-                                                }
+                                    Toast.makeText(context, "Loading...", Toast.LENGTH_SHORT).show()
+                                    scope.launch {
+                                        val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
+                                        if (streams.isNotEmpty()) {
+                                            val playable = item.copy(streamUrl = streams.first().url, sources = streams)
+                                            addToContinueWatching(playable)
+                                            if (playerMode == "EXTERNAL") {
+                                                openInExternalPlayer(context, streams.first().url, item.title)
                                             } else {
-                                                val eps = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
-                                                if (eps.isNotEmpty()) {
-                                                    selectedSeries = item.copy(bridgeType = "series")
-                                                    seriesEpisodes = eps
-                                                    isSeriesLoading = false
-                                                } else {
-                                                    Toast.makeText(context, "Stream link illa.", Toast.LENGTH_LONG).show()
-                                                }
+                                                selectedMedia = playable
+                                            }
+                                        } else {
+                                            val eps = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
+                                            if (eps.isNotEmpty()) {
+                                                selectedSeries = item.copy(bridgeType = "series")
+                                                seriesEpisodes = eps
+                                                isSeriesLoading = false
+                                            } else {
+                                                Toast.makeText(context, "Stream link illa.", Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }
@@ -688,7 +693,7 @@ fun NetStarApp() {
                                     Text("Save Account")
                                 }
 
-                                Divider(color = Color.White.copy(alpha = 0.1f))
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
                                 Text("Sync Favorites, Sources & Continue Watching:", color = Color.LightGray, fontSize = 11.sp)
                                 Button(
                                     onClick = {
@@ -815,7 +820,7 @@ fun NetStarApp() {
                                     }
                                 }
 
-                                Divider(color = Color.White.copy(alpha = 0.1f))
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
                                 OutlinedTextField(
                                     value = inputM3u,
                                     onValueChange = { inputM3u = it },
@@ -885,7 +890,7 @@ fun NetStarApp() {
                                                 selectedMedia = m
                                                 showSettings = false
                                             } else {
-                                                Toast.makeText(context, "Valid http/https URL.", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, "Valid http/https URL podunga.", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = currentTheme.accent)
