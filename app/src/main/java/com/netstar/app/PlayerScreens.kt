@@ -612,9 +612,10 @@ fun NetStarLibVlcPlayerScreen(
             vlcPlayer.detachViews()
             vlcPlayer.release()
             libVlc.release()
-        }
+        }catch (_: Exception) {}
+            }.start()
     }
-
+}
     fun togglePlayPause() {
         if (vlcPlayer.isPlaying) {
             vlcPlayer.pause()
