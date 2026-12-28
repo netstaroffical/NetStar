@@ -357,6 +357,27 @@ suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, use
         }
     }
 }
+suspend fun fetchAllBridgeStreams(
+    primaryBridgeUrl: String,
+    type: String,
+    id: String,
+    useDoh: Boolean,
+    extraBridges: List<String> = listOf(
+        "https://torrentio.strem.fun/manifest.json",
+        "https://mediafusion.elfhosted.com/manifest.json",
+        "https://comet.elfhosted.com/manifest.json"
+    )
+): List<StreamSource> {
+    val allUrls = (listOf(primaryBridgeUrl) + extraBridges)
+        .filter { it.isNotBlank() }
+        .distinct()
+
+    for (url in allUrls) {
+        val result = fetchBridgeStreams(url, type, id, useDoh)
+        if (result.isNotEmpty()) return result
+    }
+    return emptyList()
+}
 
 suspend fun fetchM3uChannels(playlistUrl: String, useDoh: Boolean): List<MediaContent> {
     return withContext(Dispatchers.IO) {
