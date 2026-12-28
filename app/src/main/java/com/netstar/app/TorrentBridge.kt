@@ -1,6 +1,8 @@
 package com.netstar.app
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
 import com.github.se_bastiaan.torrentstream.TorrentOptions
@@ -14,6 +16,7 @@ object TorrentBridge {
     private var torrentStream: TorrentStream? = null
     private var httpServer: LocalVideoServer? = null
     private var currentPort = 8080
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun startTorrent(
         context: Context,
@@ -31,43 +34,61 @@ object TorrentBridge {
             "magnet:?xt=urn:btih:$magnetOrInfoHash" +
                 "&tr=udp://tracker.opentrackr.org:1337/announce" +
                 "&tr=udp://open.stealth.si:80/announce" +
-                "&tr=udp://tracker.torrent.eu.org:451/announce"
+                "&tr=udp://tracker.torrent.eu.org:451/announce" +
+                "&tr=udp://tracker.bittor.pw:1337/announce" +
+                "&tr=udp://exodus.desync.com:6969/announce" +
+                "&tr=udp://tracker.openbittorrent.com:6969/announce"
         }
 
         val options = TorrentOptions.Builder()
             .saveLocation(saveDir)
             .removeFilesAfterStop(true)
-            .prepareSize(15 * 1024L * 1024L) // 15 MB buffer before play
-            .maxConnections(150)
+            .prepareSize(10 * 1024L * 1024L) // 10 MB buffer for faster start
+            .maxConnections(200)
+            .autoDownload(true)
             .build()
 
         torrentStream = TorrentStream.init(options).apply {
             addListener(object : TorrentListener {
-                override fun onStreamPrepared(torrent: Torrent?) {}
+                override fun onStreamPrepared(torrent: Torrent?) {
+                    torrent?.startDownload()
+                }
+
                 override fun onStreamStarted(torrent: Torrent?) {}
 
                 override fun onStreamError(torrent: Torrent?, e: Exception?) {
-                    onError(e?.localizedMessage ?: "Torrent error")
+                    mainHandler.post {
+                        onError(e?.localizedMessage ?: "Torrent error")
+                    }
                 }
 
                 override fun onStreamReady(torrent: Torrent?) {
                     val videoFile = torrent?.videoFile
                     if (videoFile != null && videoFile.exists()) {
                         try {
+                            httpServer?.stop()
                             httpServer = LocalVideoServer(currentPort, videoFile).also { it.start() }
-                            onReady("http://127.0.0.1:$currentPort/video")
+                            mainHandler.post {
+                                onReady("http://127.0.0.1:$currentPort/video")
+                            }
                         } catch (e: Exception) {
-                            onError("Local server error: ${e.localizedMessage}")
+                            mainHandler.post {
+                                onError("Local server error: ${e.localizedMessage}")
+                            }
                         }
                     } else {
-                        onError("Video file kidaikkala.")
+                        mainHandler.post {
+                            onError("Video file kidaikkala.")
+                        }
                     }
                 }
 
                 override fun onStreamProgress(torrent: Torrent?, status: StreamStatus?) {
                     if (status != null) {
                         val speedKb = (status.downloadSpeed / 1024).toInt()
-                        onProgress(status.bufferProgress.toInt(), speedKb)
+                        mainHandler.post {
+                            onProgress(status.bufferProgress.toInt(), speedKb)
+                        }
                     }
                 }
 
