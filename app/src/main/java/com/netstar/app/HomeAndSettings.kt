@@ -814,3 +814,260 @@ fun MediaCard(
         }
     }
 }
+
+@Composable
+fun MediaDetailsScreen(
+    media: MediaContent,
+    episodes: List<SeriesEpisode>,
+    streams: List<StreamSource>,
+    isLoading: Boolean,
+    isFav: Boolean,
+    theme: AppTheme,
+    onToggleFav: () -> Unit,
+    onBack: () -> Unit,
+    onPlayMovie: (StreamSource?) -> Unit,
+    onPlayEpisode: (SeriesEpisode) -> Unit
+) {
+    val isSeries = episodes.isNotEmpty() ||
+        media.bridgeType == "series" ||
+        media.catalogName.contains("series", ignoreCase = true) ||
+        media.catalogName.contains("show", ignoreCase = true)
+
+    val seasons = remember(episodes) {
+        episodes.map { it.season }.distinct().sorted()
+    }
+    var selectedSeason by remember(seasons) {
+        mutableStateOf(seasons.firstOrNull() ?: 1)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(theme.bg)
+            .verticalScroll(rememberScrollState())
+    ) {
+        // Top Backdrop + Back & Fav Buttons
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(230.dp)
+                .background(Color(0xFF121218))
+        ) {
+            if (media.iconUrl.isNotBlank()) {
+                AsyncImage(
+                    model = media.iconUrl,
+                    contentDescription = media.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                ) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = Color.White)
+                }
+                IconButton(
+                    onClick = onToggleFav,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f))
+                ) {
+                    Icon(
+                        imageVector = if (isFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favorite",
+                        tint = if (isFav) theme.accent else Color.White
+                    )
+                }
+            }
+        }
+
+        // Title & Metadata Section
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = media.title,
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isSeries) "Web Series" else "Movie",
+                    color = theme.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(theme.accent.copy(alpha = 0.18f))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+                if (media.language.isNotBlank()) {
+                    Text(
+                        text = media.language,
+                        color = Color.LightGray,
+                        fontSize = 12.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF1C1C24))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                if (media.info.isNotBlank()) {
+                    Text(
+                        text = media.info,
+                        color = Color.Gray,
+                        fontSize = 12.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (isLoading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = theme.accent,
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text("Loading details & sources...", color = Color.LightGray, fontSize = 13.sp)
+                }
+            } else if (isSeries) {
+                // Season Selector Chips
+                if (seasons.size > 1) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        seasons.forEach { seasonNum ->
+                            FilterChip(
+                                selected = selectedSeason == seasonNum,
+                                onClick = { selectedSeason = seasonNum },
+                                label = { Text("Season $seasonNum", fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                }
+
+                val filteredEps = episodes.filter { it.season == selectedSeason }
+                Text(
+                    text = "${filteredEps.size} Episodes",
+                    color = Color.LightGray,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                filteredEps.forEach { ep ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF15151E))
+                            .clickable { onPlayEpisode(ep) }
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(theme.accent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${ep.episode}. ${ep.title.ifBlank { "Episode ${ep.episode}" }}",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "S${ep.season} • E${ep.episode}",
+                                color = Color.Gray,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Movie Play Now Button + Sources List
+                Button(
+                    onClick = { onPlayMovie(streams.firstOrNull()) },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (streams.isNotEmpty() || media.streamUrl.isNotBlank()) "Play Now" else "No Stream Found",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (streams.isNotEmpty()) {
+                    Text(
+                        text = "Available Streams (${streams.size})",
+                        color = Color.LightGray,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                    streams.take(12).forEach { src ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF15151E))
+                                .clickable { onPlayMovie(src) }
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = src.name,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = theme.accent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
