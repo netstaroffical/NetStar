@@ -315,7 +315,7 @@ fun NetStarApp() {
                             if (sourceBridgeUrl != null) {
                                 Toast.makeText(context, "Fetching episode sources...", Toast.LENGTH_SHORT).show()
                                 scope.launch {
-                                    val streams = fetchBridgeStreams(sourceBridgeUrl, "series", ep.id, useDoh)
+                                    val streams = fetchAllBridgeStreams(sourceBridgeUrl, "series", ep.id, useDoh)
                                     if (streams.isNotEmpty()) {
                                         val firstUrl = streams.first().url
 val epTitle = "${s.title} • S${ep.season}E${ep.episode} ${ep.title}"
@@ -441,7 +441,7 @@ if (firstUrl.startsWith("magnet:")) {
                                 if (sourceBridgeUrl != null) {
                                     Toast.makeText(context, "Loading...", Toast.LENGTH_SHORT).show()
                                     scope.launch {
-                                        val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
+                                        val streams = fetchAllBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
                                         if (streams.isNotEmpty()) {
                                             val firstUrl = streams.first().url
 if (firstUrl.startsWith("magnet:")) {
