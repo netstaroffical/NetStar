@@ -331,9 +331,12 @@ suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, use
             val list = mutableListOf<StreamSource>()
             for (i in 0 until streams.length()) {
                 val s = streams.getJSONObject(i)
-                val direct = s.optString("url", "")
+                
+                                     val direct = s.optString("url", "")
+                val infoHash = s.optString("infoHash", "")
+                val label = s.optString("title", "").ifBlank { s.optString("name", "Source ${list.size + 1}") }
+
                 if (direct.startsWith("http://") || direct.startsWith("https://")) {
-                    val label = s.optString("title", "").ifBlank { s.optString("name", "Source ${list.size + 1}") }
                     val headersMap = mutableMapOf<String, String>()
                     val reqHeaders = s.optJSONObject("behaviorHints")
                         ?.optJSONObject("proxyHeaders")
@@ -342,7 +345,11 @@ suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, use
                         headersMap[key] = reqHeaders.optString(key, "")
                     }
                     list.add(StreamSource(name = label, url = direct, headers = headersMap))
+                } else if (infoHash.isNotBlank()) {
+                    list.add(StreamSource(name = "[Torrent] $label", url = "magnet:?xt=urn:btih:$infoHash"))
                 }
+             
+
             }
             list
         } catch (e: Exception) {
