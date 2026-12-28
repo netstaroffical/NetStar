@@ -615,7 +615,7 @@ fun NetStarExoPlayerScreen(
                 title = { Text("Select Source", color = Color.White) },
                 text = {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        availableSources.forEach { src ->
+                        availableSources.filterNot { TorrentBridge.isTorrentSource(it.url) }.forEach { src ->
                             TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false; isPlayingState = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text(src.name, color = if (src.url == currentSourceUrl) theme.accent else Color.White)
                             }
@@ -976,7 +976,7 @@ fun NetStarLibVlcPlayerScreen(
                 title = { Text("Select Source", color = Color.White) },
                 text = {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        availableSources.forEach { src ->
+                        availableSources.filterNot { TorrentBridge.isTorrentSource(it.url) }.forEach { src ->
                             TextButton(onClick = { currentSourceUrl = src.url; showSourcesDialog = false; isPlayingState = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text(src.name, color = if (src.url == currentSourceUrl) theme.accent else Color.White)
                             }
