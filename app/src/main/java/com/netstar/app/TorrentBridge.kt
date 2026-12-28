@@ -11,13 +11,36 @@ import com.github.se_bastiaan.torrentstream.listeners.TorrentListener
 import fi.iki.elonen.NanoHTTPD
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
+/** Bridges an authorized magnet/info-hash source to a local HTTP video URL. */
 object TorrentBridge {
     private var torrentStream: TorrentStream? = null
     private var httpServer: LocalVideoServer? = null
-    private var currentPort = 8080
+    private var currentPort = 8765
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val starting = AtomicBoolean(false)
 
+    fun isTorrentSource(value: String): Boolean {
+        val v = value.trim()
+        return v.startsWith("magnet:", ignoreCase = true) ||
+            v.matches(Regex("(?i)^[a-f0-9]{40}$")) ||
+            v.matches(Regex("(?i)^[a-z2-7]{32}$"))
+    }
+
+    private fun toMagnet(value: String): String {
+        val v = value.trim()
+        if (v.startsWith("magnet:", ignoreCase = true)) return v
+        require(isTorrentSource(v)) { "Invalid magnet link or info hash." }
+        return "magnet:?xt=urn:btih:$v" +
+            "&tr=udp://tracker.opentrackr.org:1337/announce" +
+            "&tr=udp://open.stealth.si:80/announce" +
+            "&tr=udp://tracker.torrent.eu.org:451/announce"
+    }
+
+    @Synchronized
     fun startTorrent(
         context: Context,
         magnetOrInfoHash: String,
@@ -26,111 +49,163 @@ object TorrentBridge {
         onError: (String) -> Unit
     ) {
         stop()
-
-        val saveDir = File(context.cacheDir, "netstar_torrents").apply { mkdirs() }
-        val magnet = if (magnetOrInfoHash.startsWith("magnet:")) {
-            magnetOrInfoHash
-        } else {
-            "magnet:?xt=urn:btih:$magnetOrInfoHash" +
-                "&tr=udp://tracker.opentrackr.org:1337/announce" +
-                "&tr=udp://open.stealth.si:80/announce" +
-                "&tr=udp://tracker.torrent.eu.org:451/announce" +
-                "&tr=udp://tracker.bittor.pw:1337/announce" +
-                "&tr=udp://exodus.desync.com:6969/announce" +
-                "&tr=udp://tracker.openbittorrent.com:6969/announce"
+        if (!starting.compareAndSet(false, true)) {
+            mainHandler.post { onError("Torrent is already starting.") }
+            return
         }
 
+        val magnet = try { toMagnet(magnetOrInfoHash) } catch (e: Exception) {
+            starting.set(false)
+            mainHandler.post { onError(e.localizedMessage ?: "Invalid torrent source") }
+            return
+        }
+
+        val saveDir = File(context.cacheDir, "netstar_torrents").apply { mkdirs() }
         val options = TorrentOptions.Builder()
             .saveLocation(saveDir)
             .removeFilesAfterStop(true)
-            .prepareSize(10 * 1024L * 1024L) // 10 MB buffer for faster start
-            .maxConnections(200)
+            .prepareSize(10L * 1024L * 1024L)
+            .maxConnections(50)
             .autoDownload(true)
             .build()
 
-        torrentStream = TorrentStream.init(options).apply {
-            addListener(object : TorrentListener {
-                override fun onStreamPrepared(torrent: Torrent?) {
-                    torrent?.startDownload()
-                }
-
-                override fun onStreamStarted(torrent: Torrent?) {}
-
-                override fun onStreamError(torrent: Torrent?, e: Exception?) {
-                    mainHandler.post {
-                        onError(e?.localizedMessage ?: "Torrent error")
+        try {
+            torrentStream = TorrentStream.init(options).apply {
+                addListener(object : TorrentListener {
+                    override fun onStreamPrepared(torrent: Torrent?) {
+                        if (torrent == null) {
+                            starting.set(false)
+                            mainHandler.post { onError("Torrent metadata unavailable.") }
+                        } else {
+                            torrent.startDownload()
+                        }
                     }
-                }
 
-                override fun onStreamReady(torrent: Torrent?) {
-                    val videoFile = torrent?.videoFile
-                    if (videoFile != null && videoFile.exists()) {
+                    override fun onStreamStarted(torrent: Torrent?) = Unit
+
+                    override fun onStreamError(torrent: Torrent?, e: Exception?) {
+                        starting.set(false)
+                        mainHandler.post { onError(e?.localizedMessage ?: "Torrent error") }
+                    }
+
+                    override fun onStreamReady(torrent: Torrent?) {
+                        val videoFile = torrent?.videoFile
+                        if (videoFile == null || !videoFile.exists() || !videoFile.isFile) {
+                            starting.set(false)
+                            mainHandler.post { onError("Torrent-la video file kidaikkala.") }
+                            return
+                        }
                         try {
-                            httpServer?.stop()
-                            httpServer = LocalVideoServer(currentPort, videoFile).also { it.start() }
-                            mainHandler.post {
-                                onReady("http://127.0.0.1:$currentPort/video")
+                            synchronized(this@TorrentBridge) {
+                                httpServer?.stop()
+                                currentPort = findAvailablePort()
+                                httpServer = LocalVideoServer(currentPort, videoFile).also {
+                                    it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+                                }
                             }
+                            starting.set(false)
+                            mainHandler.post { onReady("http://127.0.0.1:$currentPort/video") }
                         } catch (e: Exception) {
-                            mainHandler.post {
-                                onError("Local server error: ${e.localizedMessage}")
-                            }
-                        }
-                    } else {
-                        mainHandler.post {
-                            onError("Video file kidaikkala.")
+                            starting.set(false)
+                            mainHandler.post { onError("Local video server error: ${e.localizedMessage}") }
                         }
                     }
-                }
 
-                override fun onStreamProgress(torrent: Torrent?, status: StreamStatus?) {
-                    if (status != null) {
-                        val speedKb = (status.downloadSpeed / 1024).toInt()
-                        mainHandler.post {
-                            onProgress(status.bufferProgress.toInt(), speedKb)
+                    override fun onStreamProgress(torrent: Torrent?, status: StreamStatus?) {
+                        if (status != null) {
+                            val speedKb = (status.downloadSpeed / 1024).toInt().coerceAtLeast(0)
+                            val percent = status.bufferProgress.toInt().coerceIn(0, 100)
+                            mainHandler.post { onProgress(percent, speedKb) }
                         }
                     }
-                }
 
-                override fun onStreamStopped() {}
-            })
-            startStream(magnet)
+                    override fun onStreamStopped() {
+                        starting.set(false)
+                    }
+                })
+                startStream(magnet)
+            }
+        } catch (e: Exception) {
+            starting.set(false)
+            mainHandler.post { onError(e.localizedMessage ?: "Unable to start torrent") }
         }
     }
 
+    private fun findAvailablePort(): Int {
+        for (port in 8765..8795) {
+            try {
+                java.net.ServerSocket(port).use { return port }
+            } catch (_: Exception) { }
+        }
+        throw IllegalStateException("No free local streaming port")
+    }
+
+    @Synchronized
     fun stop() {
-        try {
-            httpServer?.stop()
-            httpServer = null
-            torrentStream?.stopStream()
-            torrentStream = null
-        } catch (_: Exception) {}
+        starting.set(false)
+        try { httpServer?.stop() } catch (_: Exception) { }
+        httpServer = null
+        try { torrentStream?.stopStream() } catch (_: Exception) { }
+        torrentStream = null
     }
 
     private class LocalVideoServer(port: Int, private val videoFile: File) : NanoHTTPD(port) {
         override fun serve(session: IHTTPSession): Response {
+            if (!videoFile.exists() || !videoFile.isFile) {
+                return newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "Video file not found")
+            }
             return try {
-                val fileLength = videoFile.length()
-                val rangeHeader = session.headers["range"]
-                if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                    val parts = rangeHeader.removePrefix("bytes=").split("-")
-                    val start = parts[0].toLongOrNull() ?: 0L
-                    val end = if (parts.size > 1 && parts[1].isNotBlank()) parts[1].toLongOrNull() ?: (fileLength - 1) else fileLength - 1
-                    val contentLength = (end - start) + 1
-                    val fis = FileInputStream(videoFile)
-                    fis.skip(start)
-                    newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, "video/mp4", fis, contentLength).apply {
+                val length = videoFile.length()
+                if (length <= 0L) return newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE, MIME_PLAINTEXT, "Video is not ready")
+                val range = session.headers["range"]
+                val mime = mimeType(videoFile)
+                if (range.isNullOrBlank()) {
+                    val body = if (session.method == Method.HEAD) null else FileInputStream(videoFile)
+                    newFixedLengthResponse(Response.Status.OK, mime, body, if (body == null) 0L else length).apply {
                         addHeader("Accept-Ranges", "bytes")
-                        addHeader("Content-Range", "bytes $start-$end/$fileLength")
+                        addHeader("Content-Length", length.toString())
                     }
                 } else {
-                    newFixedLengthResponse(Response.Status.OK, "video/mp4", FileInputStream(videoFile), fileLength).apply {
+                    val match = Regex("bytes=(\\d*)-(\\d*)", RegexOption.IGNORE_CASE).matchEntire(range.trim())
+                        ?: return newFixedLengthResponse(Response.Status.BAD_REQUEST, MIME_PLAINTEXT, "Invalid byte range")
+                    val start = match.groupValues[1].toLongOrNull() ?: 0L
+                    val requestedEnd = match.groupValues[2].toLongOrNull() ?: (length - 1L)
+                    if (start < 0L || start >= length || requestedEnd < start) {
+                        return newFixedLengthResponse(Response.Status.BAD_REQUEST, MIME_PLAINTEXT, "Range not satisfiable")
+                    }
+                    val end = requestedEnd.coerceAtMost(length - 1L)
+                    val count = end - start + 1L
+                    val body: InputStream? = if (session.method == Method.HEAD) null else FileInputStream(videoFile).apply { skipFully(start) }
+                    newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, mime, body, if (body == null) 0L else count).apply {
                         addHeader("Accept-Ranges", "bytes")
+                        addHeader("Content-Range", "bytes $start-$end/$length")
+                        addHeader("Content-Length", count.toString())
                     }
                 }
             } catch (e: Exception) {
-                newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, e.localizedMessage)
+                newFixedLengthResponse(Response.Status.INTERNAL_ERROR, MIME_PLAINTEXT, e.localizedMessage ?: "Streaming error")
             }
+        }
+
+        private fun InputStream.skipFully(amount: Long) {
+            var remaining = amount
+            while (remaining > 0L) {
+                val skipped = skip(remaining)
+                if (skipped <= 0L) {
+                    if (read() == -1) throw java.io.IOException("Unable to seek video stream")
+                    remaining--
+                } else remaining -= skipped
+            }
+        }
+
+        private fun mimeType(file: File): String = when (file.extension.lowercase(Locale.ROOT)) {
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "avi" -> "video/x-msvideo"
+            "mov" -> "video/quicktime"
+            "ts" -> "video/mp2t"
+            "m4v" -> "video/x-m4v"
+            else -> "video/mp4"
         }
     }
 }
