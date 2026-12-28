@@ -272,6 +272,7 @@ fun NetStarApp() {
             when {
                 selectedMedia != null -> {
                     val goBack = {
+                        TorrentBridge.stop()
                         returningFromPlayer = true
                         selectedMedia = null
                     }
@@ -316,23 +317,57 @@ fun NetStarApp() {
                                 scope.launch {
                                     val streams = fetchBridgeStreams(sourceBridgeUrl, "series", ep.id, useDoh)
                                     if (streams.isNotEmpty()) {
-                                        val playable = MediaContent(
-                                            title = "${s.title} • S${ep.season}E${ep.episode} ${ep.title}",
-                                            category = "Movies",
-                                            catalogName = "Series",
-                                            iconUrl = ep.thumbnail ?: s.iconUrl,
-                                            streamUrl = streams.first().url,
-                                            sources = streams,
-                                            bridgeId = ep.id,
-                                            bridgeType = "series",
-                                            bridgeUrl = sourceBridgeUrl
-                                        )
-                                        addToContinueWatching(playable)
-                                        if (playerMode == "EXTERNAL") {
-                                            openInExternalPlayer(context, streams.first().url, playable.title)
-                                        } else {
-                                            selectedMedia = playable
-                                        }
+                                        val firstUrl = streams.first().url
+val epTitle = "${s.title} • S${ep.season}E${ep.episode} ${ep.title}"
+if (firstUrl.startsWith("magnet:")) {
+    Toast.makeText(context, "Buffering torrent...", Toast.LENGTH_SHORT).show()
+    TorrentBridge.startTorrent(
+        context = context,
+        magnetOrInfoHash = firstUrl,
+        onReady = { localUrl ->
+            val playable = MediaContent(
+                title = epTitle,
+                category = "Movies",
+                catalogName = "Series",
+                iconUrl = ep.thumbnail ?: s.iconUrl,
+                streamUrl = localUrl,
+                sources = streams,
+                bridgeId = ep.id,
+                bridgeType = "series",
+                bridgeUrl = sourceBridgeUrl
+            )
+            addToContinueWatching(playable)
+            if (playerMode == "EXTERNAL") {
+                openInExternalPlayer(context, localUrl, playable.title)
+            } else {
+                selectedMedia = playable
+            }
+        },
+        onProgress = { _, _ -> },
+        onError = { err ->
+            Toast.makeText(context, "Torrent Error: $err", Toast.LENGTH_LONG).show()
+        }
+    )
+} else {
+    val playable = MediaContent(
+        title = epTitle,
+        category = "Movies",
+        catalogName = "Series",
+        iconUrl = ep.thumbnail ?: s.iconUrl,
+        streamUrl = firstUrl,
+        sources = streams,
+        bridgeId = ep.id,
+        bridgeType = "series",
+        bridgeUrl = sourceBridgeUrl
+    )
+    addToContinueWatching(playable)
+    if (playerMode == "EXTERNAL") {
+        openInExternalPlayer(context, firstUrl, playable.title)
+    } else {
+        selectedMedia = playable
+    }
+}
+
                                     } else {
                                         Toast.makeText(context, "Episode stream kidaikkala.", Toast.LENGTH_LONG).show()
                                     }
@@ -408,13 +443,36 @@ fun NetStarApp() {
                                     scope.launch {
                                         val streams = fetchBridgeStreams(sourceBridgeUrl, item.bridgeType, item.bridgeId, useDoh)
                                         if (streams.isNotEmpty()) {
-                                            val playable = item.copy(streamUrl = streams.first().url, sources = streams)
-                                            addToContinueWatching(playable)
-                                            if (playerMode == "EXTERNAL") {
-                                                openInExternalPlayer(context, streams.first().url, item.title)
-                                            } else {
-                                                selectedMedia = playable
-                                            }
+                                            val firstUrl = streams.first().url
+if (firstUrl.startsWith("magnet:")) {
+    Toast.makeText(context, "Buffering torrent...", Toast.LENGTH_SHORT).show()
+    TorrentBridge.startTorrent(
+        context = context,
+        magnetOrInfoHash = firstUrl,
+        onReady = { localUrl ->
+            val readyMedia = item.copy(streamUrl = localUrl, sources = streams)
+            addToContinueWatching(readyMedia)
+            if (playerMode == "EXTERNAL") {
+                openInExternalPlayer(context, localUrl, readyMedia.title)
+            } else {
+                selectedMedia = readyMedia
+            }
+        },
+        onProgress = { _, _ -> },
+        onError = { err ->
+            Toast.makeText(context, "Torrent Error: $err", Toast.LENGTH_LONG).show()
+        }
+    )
+} else {
+    val playable = item.copy(streamUrl = firstUrl, sources = streams)
+    addToContinueWatching(playable)
+    if (playerMode == "EXTERNAL") {
+        openInExternalPlayer(context, firstUrl, item.title)
+    } else {
+        selectedMedia = playable
+    }
+}
+
                                         } else {
                                             val eps = fetchSeriesEpisodes(sourceBridgeUrl, item.bridgeId, useDoh)
                                             if (eps.isNotEmpty()) {
