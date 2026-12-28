@@ -5,10 +5,12 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -286,6 +289,7 @@ fun NetStarHomeScreen(
     onOpenSettings: () -> Unit,
     catalogNames: List<String>,
     continueWatching: List<MediaContent>,
+    onRemoveContinueWatching: (MediaContent) -> Unit = {},
     allOriginalItems: List<MediaContent>,
     favoriteTitles: Set<String>,
     onToggleFavorite: (String) -> Unit,
@@ -320,11 +324,10 @@ fun NetStarHomeScreen(
         "Kids" -> allOriginalItems.filter { it.category == "Live TV" && it.catalogName == "Kids" }
         "Favorite" -> allOriginalItems.filter { favoriteTitles.contains(it.title) }
         "Web Series" -> allOriginalItems.filter {
-    it.bridgeType == "series" ||
-    it.catalogName.contains("series", true) ||
-    it.catalogName.contains("show", true)
-}
-
+            it.bridgeType == "series" ||
+            it.catalogName.contains("series", true) ||
+            it.catalogName.contains("show", true)
+        }
         "Live TV" -> allOriginalItems.filter { item ->
             item.category == "Live TV" && when (selectedCatalog) {
                 "All" -> true
@@ -430,7 +433,6 @@ fun NetStarHomeScreen(
                     IconButton(onClick = onOpenVpn, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.VpnKey, contentDescription = "VPN", tint = theme.accent, modifier = Modifier.size(18.dp))
                     }
-                    // Search Icon moved to Top Bar right next to VPN Key Icon
                     IconButton(onClick = { onSelectTab("Search") }, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
@@ -619,6 +621,7 @@ fun NetStarHomeScreen(
                                                     isFav = favoriteTitles.contains(cwItem.title),
                                                     onToggleFav = { onToggleFavorite(cwItem.title) },
                                                     onClick = { onPlay(cwItem, -1) },
+                                                    onLongClick = { onRemoveContinueWatching(cwItem) },
                                                     onDownload = { downloadVideo(context, cwItem) }
                                                 )
                                             }
@@ -723,6 +726,7 @@ fun NetStarHomeScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaCard(
     item: MediaContent,
@@ -732,6 +736,7 @@ fun MediaCard(
     focusModifier: Modifier = Modifier,
     onToggleFav: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onDownload: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -749,7 +754,10 @@ fun MediaCard(
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(6.dp)
     ) {
         Box(
@@ -853,7 +861,7 @@ fun MediaDetailsScreen(
                 .height(230.dp)
                 .background(Color(0xFF121218))
         ) {
-            if (media.iconUrl.isNotBlank()) {
+            if (!media.iconUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = media.iconUrl,
                     contentDescription = media.title,
