@@ -345,9 +345,24 @@ suspend fun fetchBridgeStreams(rawBaseUrl: String, type: String, id: String, use
                         headersMap[key] = reqHeaders.optString(key, "")
                     }
                     list.add(StreamSource(name = label, url = direct, headers = headersMap))
-                } else if (infoHash.isNotBlank()) {
-                    list.add(StreamSource(name = "[Torrent] $label", url = "magnet:?xt=urn:btih:$infoHash"))
+                                } else if (infoHash.isNotBlank()) {
+                    val trackers = listOf(
+                        "udp://tracker.opentrackr.org:1337/announce",
+                        "udp://open.stealth.si:80/announce",
+                        "udp://tracker.torrent.eu.org:451/announce",
+                        "udp://tracker.bittor.pw:1337/announce",
+                        "udp://exodus.desync.com:6969/announce",
+                        "udp://tracker.openbittorrent.com:6969/announce"
+                    ).joinToString("") { "&tr=${java.net.URLEncoder.encode(it, "UTF-8")}" }
+
+                    list.add(
+                        StreamSource(
+                            name = "[Torrent] $label",
+                            url = "magnet:?xt=urn:btih:$infoHash$trackers"
+                        )
+                    )
                 }
+
              
 
             }
